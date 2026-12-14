@@ -17,6 +17,8 @@ class Settings:
     weather_lat: float
     weather_lon: float
     max_load_kg: Decimal
+    # Initial value of the "open access" switch; the admin can flip it in the bot
+    open_access: bool
 
 
 def parse_admins(raw: str) -> frozenset[int]:
@@ -57,4 +59,5 @@ def load_settings(env: dict[str, str] | None = None, *, require_token: bool = Tr
         weather_lat=float(env.get("WEATHER_LAT", "50.4501")),
         weather_lon=float(env.get("WEATHER_LON", "30.5234")),
         max_load_kg=Decimal(env.get("MAX_LOAD_KG", "100")),
+        open_access=env.get("OPEN_ACCESS", "true").strip().lower() in ("1", "true", "yes", "on"),
     )

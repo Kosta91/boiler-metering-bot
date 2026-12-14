@@ -155,6 +155,15 @@ class LoadNorm(Base):
     kg_max: Mapped[Decimal] = mapped_column(Numeric(8, 1))
 
 
+class AppSetting(Base):
+    """Switches the administrator changes in the bot (key -> value)."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[str] = mapped_column(String(64))
+
+
 class BriquettePrice(Base):
     """History of purchase prices; the latest row is the current price."""
 

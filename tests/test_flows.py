@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 
 from bot import texts
+from bot.config import load_settings
 from bot.models import Boiler, BriquettePrice, House, Load, LoadEdit, LoadNorm, Premise, Role, User
 
 from .conftest import ADMIN_ID, buttons_of, menu_of, texts_of
@@ -506,7 +507,7 @@ async def test_fresh_deployment_is_set_up_from_the_ui(client, sessionmaker):
     # The single admin entry point
     assert texts.BTN_MANAGE in menu_of(await client.text(ADMIN_ID, "/start"))
     assert _data(await client.text(ADMIN_ID, texts.BTN_MANAGE)) == [
-        "mg:boilers", "mg:houses", "nm:list", "us:list"
+        "mg:boilers", "mg:houses", "nm:list", "us:list", "mg:open"
     ]
 
     # Boilers
@@ -764,3 +765,78 @@ async def test_username_stands_in_for_a_missing_name(client, sessionmaker):
     await client.click(ADMIN_ID, "us:addid")
     await client.text(ADMIN_ID, "6002")
     assert "6002" in texts_of(await client.click(ADMIN_ID, "us:new:user"))
+
+
+async def test_open_access(client, sessionmaker):
+    async def user(uid):
+        return next((u for u in await _all(sessionmaker, User) if u.tg_id == uid), None)
+
+    # Closed (the harness default): a stranger gets nothing and is not stored
+    assert menu_of(await client.text(STRANGER, "/start")) == [texts.BTN_SHARE_PHONE]
+    assert await user(STRANGER) is None
+
+    # Only the admin sees and flips the switch
+    assert texts.FORBIDDEN in texts_of(await client.click(STRANGER, "mg:open"))
+    assert (texts.IB_OPEN_OFF, "mg:open") in buttons_of(await client.text(ADMIN_ID, texts.BTN_MANAGE))
+    calls = await client.click(ADMIN_ID, "mg:open")
+    assert texts.OPEN_ACCESS_ON in texts_of(calls) and (texts.IB_OPEN_ON, "mg:open") in buttons_of(calls)
+
+    # Now anybody who opens the bot becomes a read-only user with their Telegram name
+    client.names[STRANGER] = "Сосед"
+    client.usernames[STRANGER] = "neighbour"
+    calls = await client.text(STRANGER, "/start")
+    assert set(menu_of(calls)) == {
+        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
+    }
+    stranger = await user(STRANGER)
+    assert (stranger.role, stranger.full_name, stranger.username) == ("user", "Сосед", "neighbour")
+
+    # They see the journal with stokers' names, but cannot do anything else
+    await _add(client, STOKER, Role.STOKER)
+    await client.text(STOKER, "2а-40")
+    assert '(<a href="tg://user?id=2001">User2001</a>)' in texts_of(await client.text(STRANGER, texts.BTN_JOURNAL))
+    assert "Котёл 2А: " in texts_of(await client.click(STRANGER, "st:s:today:all"))
+    assert texts.UNKNOWN in texts_of(await client.text(STRANGER, "2а-40"))
+    for button in (texts.BTN_LOAD, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_MANAGE):
+        assert texts.UNKNOWN in texts_of(await client.text(STRANGER, button))
+    for data in ("ld:b:1", "ac:month:0", "pr:h:1:0", "mg:menu", "us:list", "nm:add:1", "bl:add"):
+        assert texts.FORBIDDEN in texts_of(await client.click(STRANGER, data))
+    assert len(await _all(sessionmaker, Load)) == 1
+
+    # The first update may be anything, e.g. a menu text typed by hand
+    assert texts.JOURNAL_DAY_EMPTY not in texts_of(await client.text(7001, texts.BTN_JOURNAL))
+    assert (await user(7001)).role == "user"
+
+    # The admin promotes or disables them as usual; a disabled one does not come back
+    await client.click(ADMIN_ID, f"us:role:{stranger.id}:stoker")
+    assert "✅" in texts_of(await client.text(STRANGER, "4-20"))
+    await client.click(ADMIN_ID, f"us:off:{stranger.id}")
+    assert menu_of(await client.text(STRANGER, "/start")) == [texts.BTN_SHARE_PHONE]
+    assert (await user(STRANGER)).is_active is False
+
+    # A role pre-assigned to a phone number: the person arrives as a plain user,
+    # then shares their own number and receives that role (no duplicate account)
+    await client.contact(ADMIN_ID, "+380 50 777-77-77", None, name="Кочегар по номеру")
+    await client.click(ADMIN_ID, "us:new:stoker")
+    before = len(await _all(sessionmaker, User))
+    assert texts.BTN_LOAD not in menu_of(await client.text(7002, "/start"))
+    assert texts.UNKNOWN in texts_of(await client.contact(7002, "380507777777", 555))    # not their own
+    assert texts.UNKNOWN in texts_of(await client.contact(7002, "380500000000", 7002))   # unknown number
+    calls = await client.contact(7002, "380507777777", 7002)
+    assert texts.BTN_LOAD in menu_of(calls)
+    claimed = await user(7002)
+    assert (claimed.role, claimed.phone, claimed.full_name) == ("stoker", "380507777777", "User7002")
+    assert len(await _all(sessionmaker, User)) == before  # +1 newcomer, -1 merged placeholder
+
+    # Switching it off stops new registrations; those already in stay
+    assert texts.OPEN_ACCESS_OFF in texts_of(await client.click(ADMIN_ID, "mg:open"))
+    assert menu_of(await client.text(7003, "/start")) == [texts.BTN_SHARE_PHONE]
+    assert await user(7003) is None
+    assert texts.BTN_JOURNAL in menu_of(await client.text(7001, "/start"))
+
+
+def test_open_access_default_comes_from_the_environment():
+    base = {"BOT_TOKEN": "t"}
+    assert load_settings(base).open_access is True
+    assert load_settings({**base, "OPEN_ACCESS": "false"}).open_access is False
+    assert load_settings({**base, "OPEN_ACCESS": "On"}).open_access is True

@@ -187,7 +187,13 @@ async def sessionmaker(request):
 @pytest_asyncio.fixture
 async def client(sessionmaker):
     settings = load_settings(
-        {"BOT_TOKEN": "42:TEST", "ADMINS": str(ADMIN_ID), "DATABASE_URL": DATABASE_URL}
+        {
+            "BOT_TOKEN": "42:TEST",
+            "ADMINS": str(ADMIN_ID),
+            "DATABASE_URL": DATABASE_URL,
+            # Most scenarios test the closed mode; open access has its own test
+            "OPEN_ACCESS": "false",
+        }
     )
     transport = FakeSession()
     weather = FakeWeather()

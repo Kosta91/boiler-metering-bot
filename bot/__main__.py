@@ -34,7 +34,7 @@ def build_dispatcher(
     dispatcher["settings"] = settings
     dispatcher["weather"] = weather
     dispatcher.update.outer_middleware(DbSessionMiddleware(sessionmaker))
-    dispatcher.update.outer_middleware(AuthMiddleware(settings.admins))
+    dispatcher.update.outer_middleware(AuthMiddleware(settings.admins, settings.open_access))
     dispatcher.include_router(build_router())
     return dispatcher
 

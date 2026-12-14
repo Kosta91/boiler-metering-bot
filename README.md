@@ -36,9 +36,21 @@ Sheets) accompanied by a short text summary. Quick views (today's journal,
 statistics) are plain messages.
 
 Admins are taken from `ADMINS` and cannot be demoted from inside the bot.
-Other users are added by an admin: share the person's contact with the bot
-and pick a role. A contact without a Telegram id is registered by phone number
-and is bound when that person opens the bot and shares their own number.
+
+**Open access.** While it is on (the default, `OPEN_ACCESS=true`), anyone who
+opens the bot is registered with the read-only `user` role by themselves; the
+admin only assigns higher roles. The admin flips the switch in "Management";
+with it off, strangers get a "no access" reply and must be added by the admin.
+A user the admin has disabled never comes back through open access.
+
+Users are added or promoted by an admin in two ways: share the person's
+contact with the bot and pick a role, or — for people who hide their contact —
+"Add by ID" with the numeric Telegram id (the person gets it with `/id`). A
+contact without a Telegram id is registered by phone number; that person gets
+the assigned role after sharing their own number with the bot.
+
+Names shown in the bot are the people's own Telegram profile names (falling
+back to the @username, then phone, then id) and link to their profiles.
 
 ## Management (admin)
 

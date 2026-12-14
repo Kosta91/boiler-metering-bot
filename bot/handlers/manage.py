@@ -15,9 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import keyboards as kb
 from .. import texts
+from ..config import Settings
 from ..filters import PLAIN_TEXT, RoleFilter
 from ..models import Boiler, House
-from ..services import registry
+from ..services import app_settings, registry
 
 router = Router(name="manage")
 router.message.filter(RoleFilter())
@@ -39,17 +40,39 @@ def _registry_error(error: registry.RegistryError, duplicate: str) -> str:
 
 
 # --- menu --------------------------------------------------------------------
+async def _menu(session: AsyncSession, settings: Settings):
+    is_open = await app_settings.get_bool(session, app_settings.OPEN_ACCESS, settings.open_access)
+    return kb.manage_menu(is_open)
+
+
 @router.message(F.text == texts.BTN_MANAGE)
-async def menu_manage(message: Message, state: FSMContext) -> None:
+async def menu_manage(
+    message: Message, state: FSMContext, session: AsyncSession, settings: Settings
+) -> None:
     await state.clear()
-    await message.answer(texts.MANAGE_MENU, reply_markup=kb.manage_menu())
+    await message.answer(texts.MANAGE_MENU, reply_markup=await _menu(session, settings))
 
 
 @router.callback_query(F.data == "mg:menu")
-async def manage_menu(callback: CallbackQuery, state: FSMContext) -> None:
+async def manage_menu(
+    callback: CallbackQuery, state: FSMContext, session: AsyncSession, settings: Settings
+) -> None:
     await state.clear()
-    await callback.message.edit_text(texts.MANAGE_MENU, reply_markup=kb.manage_menu())
+    await callback.message.edit_text(texts.MANAGE_MENU, reply_markup=await _menu(session, settings))
     await callback.answer()
+
+
+@router.callback_query(F.data == "mg:open")
+async def toggle_open_access(
+    callback: CallbackQuery, session: AsyncSession, settings: Settings
+) -> None:
+    """Flip "open access": whether newcomers get the read-only role by themselves."""
+    is_open = await app_settings.get_bool(session, app_settings.OPEN_ACCESS, settings.open_access)
+    await app_settings.set_bool(session, app_settings.OPEN_ACCESS, not is_open)
+    await callback.message.edit_text(texts.MANAGE_MENU, reply_markup=kb.manage_menu(not is_open))
+    await callback.answer(
+        texts.OPEN_ACCESS_OFF if is_open else texts.OPEN_ACCESS_ON, show_alert=True
+    )
 
 
 # --- boilers -----------------------------------------------------------------

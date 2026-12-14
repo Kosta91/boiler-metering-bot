@@ -205,12 +205,13 @@ def norm_confirm_delete(norm: LoadNorm) -> InlineKeyboardMarkup:
 
 
 # --- management --------------------------------------------------------------
-def manage_menu() -> InlineKeyboardMarkup:
+def manage_menu(open_access: bool) -> InlineKeyboardMarkup:
     return _inline(
         [
             [(texts.IB_M_BOILERS, "mg:boilers"), (texts.IB_M_HOUSES, "mg:houses")],
             [(texts.IB_M_NORMS, "nm:list")],
             [(texts.IB_M_USERS, "us:list")],
+            [(texts.IB_OPEN_ON if open_access else texts.IB_OPEN_OFF, "mg:open")],
         ]
     )
 

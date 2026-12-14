@@ -122,6 +122,42 @@ async def bind_by_phone(
     return user
 
 
+async def register_open(
+    session: AsyncSession, tg_id: int, full_name: str, username: str | None
+) -> User | None:
+    """Open access: give a newcomer the read-only role.
+
+    Returns None for somebody the administrator has switched off: a disabled
+    account must not come back by itself.
+    """
+    if await get_by_tg_id(session, tg_id) is not None:
+        return None
+    user = User(tg_id=tg_id, full_name="", role=Role.USER.value)
+    session.add(user)
+    await session.commit()
+    await sync_profile(session, user, full_name, username)
+    return user
+
+
+async def claim_pending(session: AsyncSession, user: User, phone: str) -> bool:
+    """Merge a record pre-registered by phone into an account that already exists.
+
+    With open access a person added by phone number gets the plain "user" role
+    on the first visit; sharing their own number then gives them the role the
+    administrator assigned to that number.
+    """
+    pending = await get_by_phone(session, phone)
+    if pending is None or pending.id == user.id or pending.tg_id is not None or not pending.is_active:
+        return False
+    role = pending.role
+    await session.delete(pending)
+    await session.flush()
+    user.role = role
+    user.phone = phone
+    await session.commit()
+    return True
+
+
 async def set_role(session: AsyncSession, user: User, role: Role) -> None:
     user.role = role.value
     user.is_active = True

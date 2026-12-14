@@ -56,11 +56,17 @@ async def cmd_help(
 
 @router.message(F.contact)
 async def own_contact(message: Message, session: AsyncSession, user: User | None) -> None:
-    """A not yet registered person shares their own phone number."""
-    if user is not None:
-        await message.answer(texts.UNKNOWN, reply_markup=kb.main_menu(user.role))
-        return
+    """A person shares their own phone number to get the access assigned to it."""
     contact = message.contact
+    if user is not None:
+        phone = users.normalize_phone(contact.phone_number)
+        own = contact.user_id == message.from_user.id
+        if own and phone and await users.claim_pending(session, user, phone):
+            await message.answer(texts.ACCESS_GRANTED)
+            await message.answer(texts.welcome(user), reply_markup=kb.main_menu(user.role))
+        else:
+            await message.answer(texts.UNKNOWN, reply_markup=kb.main_menu(user.role))
+        return
     if contact.user_id != message.from_user.id:
         await message.answer(texts.FOREIGN_CONTACT, reply_markup=kb.share_phone())
         return

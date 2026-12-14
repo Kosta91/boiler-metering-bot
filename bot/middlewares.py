@@ -8,7 +8,7 @@ from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from .services import users
+from .services import app_settings, users
 
 
 class DbSessionMiddleware(BaseMiddleware):
@@ -30,11 +30,13 @@ class AuthMiddleware(BaseMiddleware):
     """Puts the registered user (or None) into handler data as "user".
 
     Administrators listed in the environment are created on first contact and
-    always keep the admin role.
+    always keep the admin role. With open access switched on, an unknown person
+    is registered with the read-only role on their first update.
     """
 
-    def __init__(self, admins: frozenset[int]) -> None:
+    def __init__(self, admins: frozenset[int], open_access_default: bool = False) -> None:
         self._admins = admins
+        self._open_access_default = open_access_default
 
     async def __call__(
         self,
@@ -54,6 +56,12 @@ class AuthMiddleware(BaseMiddleware):
                 user = await users.get_by_tg_id(session, tg_user.id)
                 if user is not None and not user.is_active:
                     user = None
+                elif user is None and await app_settings.get_bool(
+                    session, app_settings.OPEN_ACCESS, self._open_access_default
+                ):
+                    user = await users.register_open(
+                        session, tg_user.id, tg_user.full_name, tg_user.username
+                    )
                 if user is not None:
                     await users.sync_profile(session, user, tg_user.full_name, tg_user.username)
         data["user"] = user
