@@ -129,6 +129,20 @@ The monthly report shows `kg / 1000 * price_per_ton` per boiler, using the
 latest price entered by the accountant. Splitting the cost between premises
 (debts) is deliberately not part of the bot.
 
+## Updating a server deployment
+
+On the server the project folder is a git checkout with its own `.env`:
+
+```bash
+/path/to/boiler-metering-bot/deploy/update.sh
+```
+
+The script refuses to run with local changes, dumps the database to
+`~/backups` (the 14 newest dumps are kept; `BACKUP_DIR`, `BACKUP_KEEP`
+override), does `git pull --ff-only`, rebuilds and restarts the stack and
+prints the bot's last log lines. Schema upgrades are applied by the bot on
+start-up.
+
 ## Tests
 
 ```bash
@@ -145,5 +159,6 @@ against a throwaway PostgreSQL with a fake Telegram transport.
 bot/            application code (handlers, services, models)
 bot/texts.py    all user-facing strings (the only localized module)
 data/           premises tables for the CLI import (CSV is git-ignored except the example)
+deploy/         server update script
 tests/          unit and flow tests
 ```
