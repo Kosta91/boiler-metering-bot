@@ -66,8 +66,28 @@ async def _refresh_name(bot: Bot, session: AsyncSession, target: User) -> None:
 @router.callback_query(F.data == "us:list")
 async def users_list(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
     await state.clear()
+    counts = await users.group_counts(session)
     await callback.message.edit_text(
-        texts.USERS_MENU, reply_markup=kb.users_list(await users.list_users(session))
+        texts.users_menu(counts[Role.USER.value]), reply_markup=kb.users_groups(counts)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("us:g:"))
+async def users_group(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    """One role's users, a page at a time: open access makes the full list long."""
+    await state.clear()
+    _, _, group, page_raw = callback.data.split(":")
+    if group not in users.GROUPS:
+        await callback.answer(texts.USER_NOT_FOUND, show_alert=True)
+        return
+    count = (await users.group_counts(session))[group]
+    pages = max(1, -(-count // kb.USERS_PAGE_SIZE))
+    page = min(max(int(page_raw), 0), pages - 1)
+    members = await users.list_group(session, group, page * kb.USERS_PAGE_SIZE, kb.USERS_PAGE_SIZE)
+    await callback.message.edit_text(
+        texts.users_group(group, count, page, pages),
+        reply_markup=kb.users_group(members, group, page, pages),
     )
     await callback.answer()
 
@@ -92,7 +112,9 @@ async def add_by_id(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.message(StateFilter(UserById.tg_id), PLAIN_TEXT)
-async def user_id_entered(message: Message, state: FSMContext, settings: Settings) -> None:
+async def user_id_entered(
+    message: Message, state: FSMContext, session: AsyncSession, settings: Settings
+) -> None:
     raw = message.text.strip()
     # Telegram user ids are positive and fit into 52 bits
     if not raw.isdigit() or not 0 < int(raw) < 2**52:
@@ -102,6 +124,14 @@ async def user_id_entered(message: Message, state: FSMContext, settings: Setting
     if tg_id in settings.admins:
         await state.clear()
         await message.answer(texts.ENV_ADMIN_LOCKED)
+        return
+    existing = await users.get_by_tg_id(session, tg_id)
+    if existing is not None:
+        # Already known (e.g. came in through open access): show the card
+        await state.clear()
+        await message.answer(
+            texts.user_card(existing, False), reply_markup=kb.user_card(existing, False)
+        )
         return
     # Leave the input state but keep the pending user for the role step
     await state.set_state(None)

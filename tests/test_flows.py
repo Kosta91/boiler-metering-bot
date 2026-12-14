@@ -464,7 +464,8 @@ async def test_user_management(client, sessionmaker):
     assert "✅" in texts_of(await client.text(newcomer, "4-20"))
 
     # Role change and deactivation through the user card
-    listing = buttons_of(await client.click(ADMIN_ID, "us:list"))
+    assert f"us:card:{pending.id}" not in _data(await client.click(ADMIN_ID, "us:list"))
+    listing = buttons_of(await client.click(ADMIN_ID, "us:g:stoker:0"))
     assert f"us:card:{pending.id}" in [data for _, data in listing]
     await client.click(ADMIN_ID, f"us:role:{pending.id}:user")
     assert texts.UNKNOWN in texts_of(await client.text(newcomer, "4-20"))
@@ -716,10 +717,11 @@ async def test_adding_a_user_by_telegram_id(client, sessionmaker):
     await client.text(ADMIN_ID, "5002")
     assert "Олена" in texts_of(await client.click(ADMIN_ID, "us:new:accountant"))
 
-    # Adding an existing id again only changes the role; no duplicate
+    # Typing an id that already exists opens that person's card; no duplicate
     await client.click(ADMIN_ID, "us:addid")
-    await client.text(ADMIN_ID, str(newcomer))
-    await client.click(ADMIN_ID, "us:new:user")
+    calls = await client.text(ADMIN_ID, str(newcomer))
+    assert ">Юрий</a>" in texts_of(calls) and f"us:role:{added.id}:user" in _data(calls)
+    await client.click(ADMIN_ID, f"us:role:{added.id}:user")
     users = await _all(sessionmaker, User)
     assert [(u.tg_id, u.role, u.full_name) for u in users if u.tg_id == newcomer] == [(newcomer, "user", "Юрий")]
     assert len(users) == 3
@@ -745,8 +747,8 @@ async def test_username_stands_in_for_a_missing_name(client, sessionmaker):
     assert "@night_stoker" in texts_of(await client.click(ADMIN_ID, "us:new:stoker"))
     user = next(u for u in await _all(sessionmaker, User) if u.tg_id == hidden)
     assert (user.full_name, user.username) == ("", "night_stoker")
-    labels = [label for label, _ in buttons_of(await client.click(ADMIN_ID, "us:list"))]
-    assert any(label.startswith("@night_stoker — ") for label in labels)
+    labels = [label for label, _ in buttons_of(await client.click(ADMIN_ID, "us:g:stoker:0"))]
+    assert "@night_stoker" in labels
 
     # The same when the person writes with such a name: the nick is shown and linked
     client.names[hidden] = "\u200b \u3164"
@@ -840,3 +842,72 @@ def test_open_access_default_comes_from_the_environment():
     assert load_settings(base).open_access is True
     assert load_settings({**base, "OPEN_ACCESS": "false"}).open_access is False
     assert load_settings({**base, "OPEN_ACCESS": "On"}).open_access is True
+
+
+async def test_user_list_shows_staff_only_and_is_paged(client, sessionmaker):
+    from sqlalchemy import update
+
+    await _add(client, STOKER, Role.STOKER, "+380501111111")
+    await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
+    # 45 residents came in through open access
+    await client.click(ADMIN_ID, "mg:open")
+    for uid in range(8001, 8046):
+        client.names[uid] = f"Житель {uid - 8000:02d}"
+        await client.text(uid, "/start")
+
+    # Groups of staff only: plain users are a number, not buttons
+    calls = await client.click(ADMIN_ID, "us:list")
+    assert "Обычных пользователей: 45" in texts_of(calls)
+    assert buttons_of(calls) == [
+        ("Администраторы (1)", "us:g:admin:0"),
+        ("Бухгалтеры (1)", "us:g:accountant:0"),
+        ("Кочегары (1)", "us:g:stoker:0"),
+        (texts.IB_ADD_BY_ID, "us:addid"),
+        (texts.IB_ADD_USER, "us:add"),
+        (texts.IB_MANAGE, "mg:menu"),
+    ]
+    assert texts.USER_NOT_FOUND in texts_of(await client.click(ADMIN_ID, "us:g:user:0"))
+    assert texts.USER_NOT_FOUND in texts_of(await client.click(ADMIN_ID, "us:g:boss:0"))
+
+    calls = await client.click(ADMIN_ID, "us:g:stoker:0")
+    assert "Кочегары: 1" in texts_of(calls) and "Страница" not in texts_of(calls)
+    # The stoker has not written to the bot yet, so the contact name still stands in
+    assert [label for label, _ in buttons_of(calls)] == ["U2001", texts.IB_BACK]
+
+    # A plain user is reached by id: the card allows promoting or disabling
+    resident = next(u for u in await _all(sessionmaker, User) if u.tg_id == 8001)
+    await client.click(ADMIN_ID, "us:addid")
+    calls = await client.text(ADMIN_ID, "8001")
+    assert ">Житель 01</a>" in texts_of(calls)
+    assert _data(calls)[-1] == "us:list"  # plain users have no list to go back to
+    assert _data(await client.click(ADMIN_ID, f"us:role:{resident.id}:stoker"))[-1] == "us:g:stoker:0"
+    assert ("Кочегары (2)", "us:g:stoker:0") in buttons_of(await client.click(ADMIN_ID, "us:list"))
+    # A disabled account moves to its own group, which appears only when not empty
+    other = next(u for u in await _all(sessionmaker, User) if u.tg_id == 8002)
+    assert _data(await client.click(ADMIN_ID, f"us:off:{other.id}"))[-1] == "us:g:off:0"
+    calls = await client.click(ADMIN_ID, "us:list")
+    assert ("Отключённые (1)", "us:g:off:0") in buttons_of(calls) and "пользователей: 43" in texts_of(calls)
+    assert [label for label, _ in buttons_of(await client.click(ADMIN_ID, "us:g:off:0"))][0] == "Житель 02"
+
+    # A long staff group is paged by 20 and ordered by name
+    async with sessionmaker() as session:
+        await session.execute(
+            update(User).where(User.tg_id.between(8003, 8045)).values(role=Role.STOKER.value)
+        )
+        await session.commit()
+    first = await client.click(ADMIN_ID, "us:g:stoker:0")
+    assert "Кочегары: 45" in texts_of(first) and "Страница 1 из 3" in texts_of(first)
+    labels = [label for label, _ in buttons_of(first)]
+    assert labels[:20] == ["U2001", "Житель 01"] + [f"Житель {n:02d}" for n in range(3, 21)]
+    assert _data(first)[20:] == ["us:g:stoker:1", "us:list"]
+    assert _data(await client.click(ADMIN_ID, "us:g:stoker:1"))[20:] == [
+        "us:g:stoker:0", "us:g:stoker:2", "us:list"
+    ]
+    last = await client.click(ADMIN_ID, "us:g:stoker:2")
+    assert [label for label, _ in buttons_of(last)][:5] == [f"Житель {n:02d}" for n in range(41, 46)]
+    assert _data(last)[5:] == ["us:g:stoker:1", "us:list"]
+    assert "Страница 3 из 3" in texts_of(await client.click(ADMIN_ID, "us:g:stoker:99"))
+
+    # Only the admin can browse users
+    for data in ("us:list", "us:g:stoker:0", f"us:card:{resident.id}", "us:addid"):
+        assert texts.FORBIDDEN in texts_of(await client.click(ACCOUNTANT, data))

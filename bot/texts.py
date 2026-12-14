@@ -51,7 +51,7 @@ IB_REPORT_PREV_MONTH = "Расход за прошлый месяц"
 IB_PRICE = "Цена тонны брикетов"
 IB_JOURNAL = "Журнал правок"
 IB_ADD_USER = "➕ Как добавить пользователя"
-IB_ADD_BY_ID = "➕ Добавить по ID"
+IB_ADD_BY_ID = "➕ Добавить / найти по ID"
 IB_DEACTIVATE = "🚫 Отключить"
 IB_ADD_PREMISE = "➕ Добавить помещение"
 IB_HOUSE_TOTAL = "Общая площадь дома"
@@ -644,7 +644,31 @@ def confirm_house_delete(house: House, premises_count: int) -> str:
     return text
 
 
-USERS_MENU = "Пользователи бота. Выберите пользователя, чтобы изменить роль или отключить."
+USER_GROUPS = {
+    Role.ADMIN.value: "Администраторы",
+    Role.ACCOUNTANT.value: "Бухгалтеры",
+    Role.STOKER.value: "Кочегары",
+    "off": "Отключённые",
+}
+
+
+def users_menu(plain_users: int) -> str:
+    return (
+        "Пользователи бота. Выберите группу.\n"
+        f"Обычных пользователей: {plain_users} — в списках они не показываются. "
+        "Чтобы открыть карточку любого человека, нажмите «" + IB_ADD_BY_ID + "» и отправьте его ID."
+    )
+
+
+def users_group(group: str, count: int, page: int, pages: int) -> str:
+    text = f"{USER_GROUPS[group]}: {count}"
+    if pages > 1:
+        text += f"\nСтраница {page + 1} из {pages}"
+    return text
+
+
+def users_group_button(group: str, count: int) -> str:
+    return f"{USER_GROUPS[group]} ({count})"
 ADD_USER_HINT = (
     "Два способа добавить пользователя:\n\n"
     "1. Отправьте боту его контакт: скрепка → «Контакт» (или профиль человека → "
@@ -657,7 +681,8 @@ ADD_USER_HINT = (
 )
 ASK_USER_ID = (
     "Отправьте Telegram ID пользователя — число, например <code>123456789</code>. "
-    "Человек узнает свой ID, отправив боту /id."
+    "Человек узнает свой ID, отправив боту /id.\n"
+    "Если такой пользователь уже есть, откроется его карточка: там можно сменить роль или отключить."
 )
 BAD_USER_ID = "❌ Telegram ID — это положительное число, например <code>123456789</code>."
 ENV_ADMIN_LOCKED = "Этот администратор задан в конфигурации (ADMINS), изменить его роль в боте нельзя."
@@ -666,8 +691,8 @@ USER_NOT_FOUND = "Пользователь не найден."
 
 
 def user_line(user: User) -> str:
-    mark = "" if user.is_active else "🚫 "
-    return f"{mark}{display_name(user)} — {ROLE_LABELS[user.role]}"
+    """Button label inside a group: the group already tells the role."""
+    return display_name(user)
 
 
 def ask_role(name: str, phone: str | None, has_tg: bool) -> str:

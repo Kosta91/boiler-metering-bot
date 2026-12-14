@@ -105,11 +105,32 @@ def reports_menu() -> InlineKeyboardMarkup:
 
 
 # --- administration ----------------------------------------------------------
-def users_list(users: list[User]) -> InlineKeyboardMarkup:
-    rows = [[(texts.user_line(u), f"us:card:{u.id}")] for u in users]
+USERS_PAGE_SIZE = 20
+
+
+def users_groups(counts: dict[str, int]) -> InlineKeyboardMarkup:
+    """First level of the user list: one button per role (and the disabled ones)."""
+    rows = [
+        [(texts.users_group_button(group, counts[group]), f"us:g:{group}:0")]
+        for group in texts.USER_GROUPS
+        if counts[group] or group != "off"
+    ]
     rows.append([(texts.IB_ADD_BY_ID, "us:addid")])
     rows.append([(texts.IB_ADD_USER, "us:add")])
     rows.append([(texts.IB_MANAGE, "mg:menu")])
+    return _inline(rows)
+
+
+def users_group(users: list[User], group: str, page: int, pages: int) -> InlineKeyboardMarkup:
+    rows = [[(texts.user_line(u), f"us:card:{u.id}")] for u in users]
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append((texts.IB_PREV, f"us:g:{group}:{page - 1}"))
+        if page < pages - 1:
+            nav.append((texts.IB_NEXT, f"us:g:{group}:{page + 1}"))
+        rows.append(nav)
+    rows.append([(texts.IB_BACK, "us:list")])
     return _inline(rows)
 
 
@@ -129,7 +150,10 @@ def user_card(user: User, locked: bool) -> InlineKeyboardMarkup:
         ]
         if user.is_active:
             rows.append([(texts.IB_DEACTIVATE, f"us:off:{user.id}")])
-    rows.append([(texts.IB_BACK, "us:list")])
+    group = user.role if user.is_active else "off"
+    # Plain users have no list of their own: go back to the groups
+    back = f"us:g:{group}:0" if group in texts.USER_GROUPS else "us:list"
+    rows.append([(texts.IB_BACK, back)])
     return _inline(rows)
 
 

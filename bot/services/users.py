@@ -35,6 +35,41 @@ async def list_users(session: AsyncSession) -> list[User]:
 
 MAX_NAME_LENGTH = 128
 
+# Groups the user list is split into: one per staff role, plus the disabled
+# accounts. Plain users are not listed: with open access that is every resident.
+GROUP_DISABLED = "off"
+GROUPS = (Role.ADMIN.value, Role.ACCOUNTANT.value, Role.STOKER.value, GROUP_DISABLED)
+
+
+def group_of(user: User) -> str:
+    return user.role if user.is_active else GROUP_DISABLED
+
+
+def _in_group(group: str):
+    if group == GROUP_DISABLED:
+        return User.is_active.is_(False)
+    return (User.is_active.is_(True)) & (User.role == group)
+
+
+async def group_counts(session: AsyncSession) -> dict[str, int]:
+    """Number of accounts per group; plain users are counted under their role."""
+    counts = dict.fromkeys((*GROUPS, Role.USER.value), 0)
+    for user in (await session.scalars(select(User))).all():
+        counts[group_of(user)] += 1
+    return counts
+
+
+async def list_group(session: AsyncSession, group: str, offset: int, limit: int) -> list[User]:
+    """A page of one group, ordered by name."""
+    stmt = (
+        select(User)
+        .where(_in_group(group))
+        .order_by(User.full_name, User.id)
+        .offset(offset)
+        .limit(limit)
+    )
+    return list((await session.scalars(stmt)).all())
+
 
 async def sync_profile(
     session: AsyncSession, user: User, telegram_name: str | None, username: str | None
