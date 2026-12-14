@@ -371,8 +371,14 @@ def load_deleted(load_id: int) -> str:
     return f"🗑 Запись №{load_id} удалена."
 
 
-def norms_overview(tables: list[tuple[Boiler, list[LoadNorm]]]) -> str:
-    """Read-only norms of every boiler; boilers without norms are omitted."""
+def norms_overview(
+    tables: list[tuple[Boiler, list[LoadNorm]]], current_ids: frozenset[int] = frozenset()
+) -> str:
+    """Read-only norms of every boiler; boilers without norms are omitted.
+
+    Rows whose ids are in current_ids (the ones matching the temperature
+    outside right now) are highlighted.
+    """
     blocks = []
     for boiler, norms in tables:
         if not norms:
@@ -383,7 +389,8 @@ def norms_overview(tables: list[tuple[Boiler, list[LoadNorm]]]) -> str:
                 kg = f"{fmt_num(norm.kg_min)}кг"
             else:
                 kg = f"{fmt_num(norm.kg_min)}–{fmt_num(norm.kg_max)}кг"
-            lines.append(f"{norm_range(norm)} - {kg}")
+            line = f"{norm_range(norm)} - {kg}"
+            lines.append(f"<b>👉 {line}</b>" if norm.id in current_ids else line)
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks) or NORMS_EMPTY
 

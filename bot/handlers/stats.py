@@ -61,14 +61,22 @@ async def current_temperature(message: Message, state: FSMContext, weather: Weat
 
 
 @router.message(F.text == texts.BTN_NORMS)
-async def norms_overview(message: Message, state: FSMContext, session: AsyncSession) -> None:
-    """Read-only norms for every role; editing is in the admin's management menu."""
+async def norms_overview(
+    message: Message, state: FSMContext, session: AsyncSession, weather: WeatherClient
+) -> None:
+    """Read-only norms for every role; editing is in the admin's management menu.
+
+    The row that applies at the current outdoor temperature is highlighted.
+    """
     await state.clear()
-    tables = [
-        (boiler, await norms.list_for_boiler(session, boiler.id))
-        for boiler in await registry.list_boilers(session)
-    ]
-    await message.answer(texts.norms_overview(tables))
+    temp = await weather.current_temp()
+    tables, current = [], set()
+    for boiler in await registry.list_boilers(session):
+        tables.append((boiler, await norms.list_for_boiler(session, boiler.id)))
+        match = await norms.find(session, boiler.id, temp)
+        if match is not None:
+            current.add(match.id)
+    await message.answer(texts.norms_overview(tables, frozenset(current)))
 
 
 @router.message(F.text == texts.BTN_STATS)

@@ -215,10 +215,19 @@ async def test_load_norms(client, sessionmaker):
     await client.text(ADMIN_ID, "* * 20 20")
     await _add(client, VIEWER, Role.USER, "+380503333333")
     for uid in (VIEWER, STOKER, ADMIN_ID):
+        # At -7 the first row of 2A applies; the "any temperature" row always does
         assert texts_of(await client.text(uid, texts.BTN_NORMS)) == (
-            "Котел 2а:\n−10…−6°C - 30–40кг\n−5°C и выше - 20–30кг\n\n"
-            "Котел 4б:\nпри любой температуре - 20кг"
+            "Котел 2а:\n<b>👉 −10…−6°C - 30–40кг</b>\n−5°C и выше - 20–30кг\n\n"
+            "Котел 4б:\n<b>👉 при любой температуре - 20кг</b>"
         )
+    # The highlight follows the temperature; uncovered or unknown temperature highlights nothing
+    client.weather.temp = -5.0
+    assert "−10…−6°C - 30–40кг\n<b>👉 −5°C и выше - 20–30кг</b>" in texts_of(await client.text(VIEWER, texts.BTN_NORMS))
+    client.weather.temp = -20.0
+    assert texts_of(await client.text(VIEWER, texts.BTN_NORMS)).count("👉") == 1  # only the catch-all row of 4Б
+    client.weather.temp = None
+    assert "👉" not in texts_of(await client.text(VIEWER, texts.BTN_NORMS))
+    client.weather.temp = -7.0
     assert texts.FORBIDDEN in texts_of(await client.click(VIEWER, "nm:add:1"))
     assert texts.FORBIDDEN in texts_of(await client.click(STOKER, f"nm:del:{rows[0].id}"))
     assert len(await _all(sessionmaker, LoadNorm)) == 3
