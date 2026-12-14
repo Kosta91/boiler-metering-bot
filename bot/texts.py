@@ -1,0 +1,738 @@
+"""All user-facing strings of the bot.
+
+This is the only module that contains localized (Russian) text: the bot is
+used by Russian-speaking staff. Everything else in the code base is English.
+To translate the bot, edit this file only.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import date, datetime
+from decimal import Decimal
+from html import escape
+from zoneinfo import ZoneInfo
+
+from .models import Boiler, House, Load, LoadEdit, LoadNorm, Premise, Role, User
+from .parsing import ParseError
+from .periods import Period
+
+# --- main menu buttons -------------------------------------------------------
+BTN_LOAD = "🔥 Внести загрузку"
+BTN_FIX = "✏️ Исправить записи"
+BTN_JOURNAL = "📋 Журнал за сегодня"
+BTN_STATS = "📊 Статистика"
+BTN_REPORTS = "📑 Отчёты"
+BTN_PREMISES = "🏠 Помещения"
+BTN_MANAGE = "⚙️ Управление"
+BTN_HELP = "ℹ️ Помощь"
+BTN_SHARE_PHONE = "📱 Отправить мой номер"
+
+MENU_BUTTONS = frozenset(
+    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_STATS, BTN_REPORTS, BTN_PREMISES, BTN_MANAGE, BTN_HELP}
+)
+
+# --- inline buttons ----------------------------------------------------------
+IB_EDIT = "✏️ Исправить"
+IB_DELETE = "🗑 Удалить"
+IB_CONFIRM_DELETE = "Да, удалить"
+IB_CANCEL = "Отмена"
+IB_BACK = "« Назад"
+IB_TODAY = "Сегодня"
+IB_MONTH = "Текущий месяц"
+IB_PREV_MONTH = "Прошлый месяц"
+IB_CUSTOM = "Задать период"
+IB_ALL_BOILERS = "Все котлы"
+IB_REPORT_MONTH = "Расход за текущий месяц"
+IB_REPORT_PREV_MONTH = "Расход за прошлый месяц"
+IB_PRICE = "Цена тонны брикетов"
+IB_JOURNAL = "Журнал правок"
+IB_ADD_USER = "➕ Как добавить пользователя"
+IB_DEACTIVATE = "🚫 Отключить"
+IB_ADD_PREMISE = "➕ Добавить помещение"
+IB_HOUSE_TOTAL = "Общая площадь дома"
+IB_RENAME = "Название"
+IB_AREA = "Площадь"
+IB_MAKE_RESIDENTIAL = "Сделать жилым"
+IB_MAKE_NON_RESIDENTIAL = "Сделать нежилым"
+IB_RESIDENTIAL = "Жилое"
+IB_NON_RESIDENTIAL = "Нежилое"
+IB_PREV = "‹"
+IB_NEXT = "›"
+IB_HOUSES = "« К домам"
+IB_EXPORT = "⬇️ Скачать список в Excel"
+IB_ADD_NORM = "➕ Добавить диапазон"
+IB_BOILERS = "« К котлам"
+IB_M_BOILERS = "🔥 Котлы"
+IB_M_HOUSES = "🏠 Дома"
+IB_M_NORMS = "🌡 Нормы загрузки"
+IB_M_USERS = "👥 Пользователи"
+IB_ADD_BOILER = "➕ Добавить котёл"
+IB_ADD_HOUSE = "➕ Добавить дом"
+IB_BOILER_HOUSES = "Дома котла"
+IB_BOILER_NORMS = "Нормы загрузки"
+IB_HOUSE_BOILER = "Котёл дома"
+IB_HOUSE_PREMISES = "Помещения"
+IB_NO_BOILER = "Без котла"
+IB_MANAGE = "« Управление"
+IB_LOAD_CONFIRM = "Да, записать"
+IB_LOAD_REJECT = "Нет, не записывать"
+
+ROLE_LABELS = {
+    Role.ADMIN.value: "администратор",
+    Role.ACCOUNTANT.value: "бухгалтер",
+    Role.STOKER.value: "кочегар",
+    Role.USER.value: "пользователь",
+}
+
+
+BOT_COMMANDS = {
+    "start": "Главное меню",
+    "help": "Справка",
+    "cancel": "Отменить текущий ввод",
+    "id": "Мой Telegram ID",
+}
+
+
+# --- formatting helpers ------------------------------------------------------
+def house_label(code: str) -> str:
+    """Names are stored in their display form already."""
+    return code
+
+
+def boiler_label(boiler: Boiler) -> str:
+    """A boiler is always shown by its own name; houses are never appended."""
+    return f"Котёл {house_label(boiler.code)}"
+
+
+def boiler_short(boiler: Boiler) -> str:
+    return house_label(boiler.code)
+
+
+def xlsx_boiler(boiler: Boiler) -> str:
+    return f"Котел {house_label(boiler.code).lower()}"
+
+
+def fmt_num(value: Decimal | float | int, places: int = 1) -> str:
+    text = f"{Decimal(value):,.{places}f}".replace(",", " ")
+    if "." in text and places == 1:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def fmt_kg(value: Decimal | float | int) -> str:
+    return f"{fmt_num(value)} кг"
+
+
+def fmt_money(value: Decimal) -> str:
+    return f"{fmt_num(value, 2)} грн"
+
+
+def fmt_temp(value: Decimal | float | None) -> str:
+    if value is None:
+        return "нет данных"
+    return f"{Decimal(value):+.1f}°C".replace("-", "−")
+
+
+def fmt_dt(value: datetime, tz: ZoneInfo) -> str:
+    return value.astimezone(tz).strftime("%d.%m.%Y %H:%M")
+
+
+def fmt_day(value: date) -> str:
+    return value.strftime("%d.%m.%Y")
+
+
+def fmt_period(period: Period) -> str:
+    if period.is_single_day:
+        return fmt_day(period.first_day)
+    return f"{fmt_day(period.first_day)} – {fmt_day(period.last_day)}"
+
+
+def user_name(user: User) -> str:
+    return escape(user.full_name or user.phone or str(user.tg_id or user.id))
+
+
+# --- common ------------------------------------------------------------------
+def welcome(user: User) -> str:
+    return (
+        f"Здравствуйте, {user_name(user)}!\n"
+        f"Ваша роль: <b>{ROLE_LABELS[user.role]}</b>.\n"
+        "Выберите действие в меню."
+    )
+
+
+def no_access(tg_id: int) -> str:
+    return (
+        "У вас пока нет доступа к боту.\n\n"
+        "Попросите администратора добавить вас. Чтобы он мог это сделать, "
+        "нажмите кнопку ниже и отправьте свой номер телефона — либо сообщите "
+        f"администратору ваш Telegram ID: <code>{tg_id}</code>."
+    )
+
+
+ACCESS_GRANTED = "Доступ открыт."
+PHONE_NOT_FOUND = (
+    "Этого номера нет в списке. Сообщите администратору ваш Telegram ID: <code>{tg_id}</code>."
+)
+FOREIGN_CONTACT = "Отправьте, пожалуйста, собственный номер кнопкой ниже."
+CANCELLED = "Ввод отменён."
+UNKNOWN = "Не понял сообщение. Воспользуйтесь меню ниже или командой /help."
+FORBIDDEN = "Недостаточно прав."
+YOUR_ID = "Ваш Telegram ID: <code>{tg_id}</code>"
+
+
+def help_text(role: str, boilers: list[str]) -> str:
+    lines = ["<b>Учёт расхода топливных брикетов</b>", ""]
+    if role in (Role.ADMIN.value, Role.STOKER.value):
+        lines += [
+            "<b>Внесение загрузки</b>",
+            "Отправьте сообщение в формате <code>котёл-кг</code>, например "
+            "<code>2а-40</code>, <code>4-30</code>, <code>4б-25</code>. "
+            "Регистр букв не важен. Или нажмите «" + BTN_LOAD + "» и выберите котёл.",
+            "Котлы: " + (", ".join(boilers) or "пока не заведены") + ".",
+            "Если количество не соответствует рекомендуемому для текущей "
+            "температуры, бот попросит подтвердить значение.",
+            "Ошиблись — «" + BTN_FIX + "». Все исправления попадают в журнал.",
+            "",
+        ]
+    lines += [
+        "<b>Журнал за сегодня</b>",
+        "«" + BTN_JOURNAL + "» — когда и сколько загружено в каждый котёл сегодня, одним сообщением.",
+        "",
+        "<b>Статистика</b>",
+        "«" + BTN_STATS + "» — расход по котлам за день, месяц или произвольный период.",
+    ]
+    if role in (Role.ADMIN.value, Role.ACCOUNTANT.value):
+        lines += [
+            "",
+            "<b>Отчёты</b>",
+            "«" + BTN_REPORTS + "» — расход за месяц, цена тонны брикетов, "
+            "журнал правок.",
+            "",
+            "<b>Помещения</b>",
+            "«" + BTN_PREMISES + "» — список помещений каждого дома: добавление, "
+            "изменение названия, площади и признака «жилое».",
+            "Можно загрузить списком: отправьте боту файл Excel (.xlsx; из Google "
+            "Таблиц — «Файл → Скачать → Microsoft Excel») с колонками "
+            "<b>дом, название, площадь, жилое</b> (жилое: да/нет, по умолчанию да). "
+            "Строка с названием <code>*</code> задаёт общую площадь дома. "
+            "Шаблон — кнопка «" + IB_EXPORT + "». CSV тоже принимается.",
+            "Подходит и таблица, где дома стоят рядом: в первой строке «Дом 2а», "
+            "«Дом 2б»…, под каждым — пара столбцов «квартира, площадь»; "
+            "помещения с названием на «НП» считаются нежилыми.",
+        ]
+    if role == Role.ADMIN.value:
+        lines += [
+            "",
+            "<b>Управление</b>",
+            "«" + BTN_MANAGE + "» — котлы и дома (добавление, переименование, удаление, "
+            "привязка домов к котлам), нормы загрузки по температуре, пользователи и роли.",
+            "Чтобы добавить пользователя, перешлите боту его контакт "
+            "(скрепка → Контакт) и выберите роль.",
+        ]
+    lines += ["", "/cancel — отменить текущий ввод."]
+    return "\n".join(lines)
+
+
+# --- loads -------------------------------------------------------------------
+CHOOSE_BOILER = "Выберите котёл:"
+NO_BOILERS = "Котлы ещё не заведены. Администратор добавляет их в «" + BTN_MANAGE + "» → «Котлы»."
+LOAD_FORMAT_HINT = (
+    "Формат: <code>котёл-кг</code>, например <code>2а-40</code>, <code>4-30</code>, "
+    "<code>4б-25</code>."
+)
+
+
+def ask_kg(boiler: Boiler) -> str:
+    return f"{boiler_label(boiler)}.\nСколько килограммов загружено? Отправьте число."
+
+
+def parse_error(error: ParseError, boilers: list[str] | None = None) -> str:
+    if error.reason == ParseError.BOILER:
+        if not boilers:
+            return NO_BOILERS
+        return (
+            f"❌ Котла «{escape(error.detail)}» нет. Котлы: {', '.join(boilers)}.\n" + LOAD_FORMAT_HINT
+        )
+    if error.reason == ParseError.AMOUNT:
+        return "❌ Количество должно быть положительным числом, например <code>40</code>."
+    if error.reason == ParseError.TOO_MUCH:
+        return f"❌ Слишком много для одной загрузки (максимум {fmt_kg(Decimal(error.detail))})."
+    return "❌ Не удалось разобрать сообщение.\n" + LOAD_FORMAT_HINT
+
+
+def load_line(load: Load, tz: ZoneInfo) -> str:
+    return (
+        f"{fmt_dt(load.loaded_at, tz)} · {boiler_short(load.boiler)} · "
+        f"<b>{fmt_kg(load.kg)}</b> · {fmt_temp(load.temp_c)}"
+    )
+
+
+def load_button(load: Load, tz: ZoneInfo) -> str:
+    stamp = load.loaded_at.astimezone(tz).strftime("%d.%m %H:%M")
+    return f"{stamp} · {boiler_short(load.boiler)} · {fmt_kg(load.kg)}"
+
+
+def load_saved(load: Load, tz: ZoneInfo, today_total: Decimal) -> str:
+    return "\n".join(
+        [
+            "✅ Записано",
+            f"{boiler_label(load.boiler)}: <b>{fmt_kg(load.kg)}</b>",
+            f"Время: {fmt_dt(load.loaded_at, tz)}",
+            f"Температура на улице: {fmt_temp(load.temp_c)}",
+            f"Сегодня по котлу: {fmt_kg(today_total)}",
+        ]
+    )
+
+
+def _whole_degrees(value: int) -> str:
+    return f"{value:+d}".replace("-", "−").replace("+0", "0")
+
+
+def norm_range(norm: LoadNorm) -> str:
+    """Show the range in whole degrees, the way the paper table is written.
+
+    Stored bounds are half-open [temp_from, temp_to); e.g. [-9.5, -4.5) covers
+    exactly the temperatures that round to -9…-5.
+    """
+    low = None if norm.temp_from is None else math.ceil(norm.temp_from)
+    high = None if norm.temp_to is None else math.ceil(norm.temp_to) - 1
+    if low is None and high is None:
+        return "при любой температуре"
+    if low is None:
+        return f"{_whole_degrees(high)}°C и ниже"
+    if high is None:
+        return f"{_whole_degrees(low)}°C и выше"
+    return f"{_whole_degrees(low)}…{_whole_degrees(high)}°C"
+
+
+def norm_kg(norm: LoadNorm) -> str:
+    if norm.kg_min == norm.kg_max:
+        return fmt_kg(norm.kg_min)
+    return f"{fmt_num(norm.kg_min)}–{fmt_kg(norm.kg_max)}"
+
+
+def norm_mismatch(boiler: Boiler, kg: Decimal, temp: float, norm: LoadNorm) -> str:
+    return (
+        f"⚠️ {boiler_label(boiler)}: вы ввели <b>{fmt_kg(kg)}</b>.\n"
+        f"Сейчас на улице {fmt_temp(temp)}; рекомендуемая загрузка "
+        f"({norm_range(norm)}) — <b>{norm_kg(norm)}</b>.\n"
+        "Это правильное значение?"
+    )
+
+
+LOAD_REJECTED = "Загрузка не записана. Отправьте правильное значение."
+
+
+def load_card(load: Load, tz: ZoneInfo) -> str:
+    return (
+        f"Запись №{load.id}\n{boiler_label(load.boiler)}: <b>{fmt_kg(load.kg)}</b>\n"
+        f"Время: {fmt_dt(load.loaded_at, tz)}\n"
+        f"Температура: {fmt_temp(load.temp_c)}\n"
+        f"Внёс: {user_name(load.user)}"
+    )
+
+
+NO_LOADS_TO_FIX = "Записей для исправления нет."
+CHOOSE_LOAD = "Выберите запись для исправления:"
+LOAD_NOT_FOUND = "Запись не найдена или уже удалена."
+ASK_NEW_KG = "Запись №{id}: сейчас {kg}. Отправьте правильное количество килограммов."
+CONFIRM_DELETE = "Удалить запись №{id} ({kg})?"
+
+
+def load_updated(load: Load, old_kg: Decimal) -> str:
+    return f"✅ Запись №{load.id} исправлена: {fmt_kg(old_kg)} → <b>{fmt_kg(load.kg)}</b>."
+
+
+def load_deleted(load_id: int) -> str:
+    return f"🗑 Запись №{load_id} удалена."
+
+
+# --- statistics --------------------------------------------------------------
+CHOOSE_PERIOD = "За какой период показать расход?"
+ASK_PERIOD = (
+    "Отправьте период в формате <code>ДД.ММ.ГГГГ-ДД.ММ.ГГГГ</code>, "
+    "например <code>01.12.2026-14.12.2026</code>. Можно одну дату."
+)
+BAD_PERIOD = "❌ Не удалось разобрать период.\n" + ASK_PERIOD
+PERIOD_EXPIRED = "Период не задан, начните заново: «" + BTN_STATS + "»."
+
+
+def choose_scope(period: Period) -> str:
+    return f"Период: {fmt_period(period)}.\nПо какому котлу?"
+
+
+def stats_summary(period: Period, totals: list) -> str:
+    lines = ["📊 <b>Расход брикетов</b>", f"Период: {fmt_period(period)}", ""]
+    for total in totals:
+        line = f"{boiler_label(total.boiler)}: <b>{fmt_kg(total.kg)}</b>"
+        if total.count:
+            line += f"\n   загрузок: {total.count}, ср. температура: {fmt_temp(total.avg_temp)}"
+        lines.append(line)
+    if len(totals) > 1:
+        lines += ["", f"Итого: <b>{fmt_kg(sum((t.kg for t in totals), Decimal(0)))}</b>"]
+    return "\n".join(lines)
+
+
+def stats_loads(loads: list[Load], tz: ZoneInfo) -> str:
+    if not loads:
+        return ""
+    lines = ["", "<b>Загрузки:</b>"]
+    for load in loads:
+        stamp = load.loaded_at.astimezone(tz).strftime("%H:%M")
+        lines.append(f"{stamp} — {fmt_kg(load.kg)} ({fmt_temp(load.temp_c)})")
+    return "\n".join(lines)
+
+
+def stats_daily(days: list, limit: int = 62) -> str:
+    if not days:
+        return ""
+    lines = ["", "<b>По дням:</b>"]
+    for day in days[:limit]:
+        lines.append(
+            f"{day.day.strftime('%d.%m')} — {fmt_kg(day.kg)} "
+            f"(загрузок: {day.count}, {fmt_temp(day.avg_temp)})"
+        )
+    if len(days) > limit:
+        lines.append("…")
+    return "\n".join(lines)
+
+
+def day_journal(boilers: list[Boiler], loads: list[Load], tz: ZoneInfo) -> str:
+    """Today's loads grouped by boiler; boilers without loads are omitted."""
+    blocks = []
+    for boiler in boilers:
+        own = [load for load in loads if load.boiler_id == boiler.id]
+        if not own:
+            continue
+        lines = [f"Котел {house_label(boiler.code).lower()}:"]
+        for load in own:
+            stamp = load.loaded_at.astimezone(tz).strftime("%H:%M")
+            lines.append(f"{stamp} - {fmt_num(load.kg)}кг ({user_name(load.user)})")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) or JOURNAL_DAY_EMPTY
+
+
+JOURNAL_DAY_EMPTY = "Сегодня загрузок не было."
+
+
+# --- accounting --------------------------------------------------------------
+REPORTS_MENU = "Отчёты и расчёты:"
+NO_PRICE = "Цена тонны брикетов не задана. Укажите её: «" + IB_PRICE + "»."
+BAD_PRICE = "❌ Цена должна быть положительным числом, например <code>9500</code> или <code>9500.50</code>."
+JOURNAL_EMPTY = "Журнал правок пуст."
+
+
+def price_prompt(price: Decimal | None, since: date | None) -> str:
+    current = (
+        f"Текущая цена: <b>{fmt_money(price)}</b> за тонну (с {fmt_day(since)})."
+        if price is not None and since is not None
+        else "Цена пока не задана."
+    )
+    return current + "\nОтправьте новую закупочную цену тонны брикетов в гривнах или /cancel."
+
+
+def price_saved(price: Decimal) -> str:
+    return f"✅ Цена сохранена: <b>{fmt_money(price)}</b> за тонну."
+
+
+def month_report(period: Period, totals: list, price: Decimal | None) -> str:
+    lines = [stats_summary(period, totals)]
+    if price is not None:
+        total_kg = sum((t.kg for t in totals), Decimal(0))
+        cost = total_kg / Decimal(1000) * price
+        lines += [
+            "",
+            f"Цена тонны: {fmt_money(price)}",
+            f"Стоимость израсходованного топлива: <b>{fmt_money(cost)}</b>",
+        ]
+    else:
+        lines += ["", NO_PRICE]
+    return "\n".join(lines)
+
+
+def journal(edits: list[LoadEdit], tz: ZoneInfo) -> str:
+    lines = ["<b>Журнал правок</b> (последние записи)", ""]
+    for edit in edits:
+        if edit.action == LoadEdit.ACTION_DELETE:
+            change = f"удалено {fmt_kg(edit.old_kg)}"
+        else:
+            change = f"{fmt_kg(edit.old_kg)} → {fmt_kg(edit.new_kg)}"
+        lines.append(
+            f"{fmt_dt(edit.created_at, tz)} · {user_name(edit.editor)}\n"
+            f"   запись №{edit.load_id} ({boiler_short(edit.load.boiler)}, "
+            f"{fmt_dt(edit.load.loaded_at, tz)}): {change}"
+        )
+    return "\n".join(lines)
+
+
+# --- spreadsheet captions ----------------------------------------------------
+XLSX_SUMMARY_SHEET = "Сводка"
+XLSX_PREMISES_SHEET = "Помещения"
+XLSX_DAILY_SHEET = "По дням"
+XLSX_PREMISES_IMPORT_HEADER = ["Дом", "Название", "Площадь, м²", "Жилое"]
+PREMISES_FILE = "pomeshcheniya.xlsx"
+PREMISES_EXPORT_CAPTION = (
+    "Список помещений. Файл можно отредактировать в Excel или Google Таблицах "
+    "и отправить боту обратно."
+)
+XLSX_PERIOD = "Период"
+XLSX_PRICE = "Цена тонны, грн"
+XLSX_SUMMARY_HEADER = ["Котёл", "Расход, кг", "Стоимость, грн"]
+XLSX_GRAND_TOTAL = "ВСЕГО"
+MONTH_FILE = "rashod_{first}_{last}.xlsx"
+
+
+# --- administration ----------------------------------------------------------
+MANAGE_MENU = "Управление:"
+
+# --- boilers and houses registry ---------------------------------------------
+BOILERS_MENU = "Котлы. Выберите котёл или добавьте новый."
+HOUSES_MENU = "Дома. Выберите дом или добавьте новый."
+ASK_BOILER_NAME = (
+    "Отправьте название котла: цифры и буквы без пробелов, до 8 символов, "
+    "например <code>2а</code>. Именно так кочегар будет указывать котёл в сообщении."
+)
+ASK_HOUSE_NAME = (
+    "Отправьте название (номер) дома: цифры и буквы без пробелов, до 8 символов, "
+    "например <code>2б</code>."
+)
+BAD_REGISTRY_NAME = "❌ Только цифры и буквы, без пробелов и знаков, до 8 символов."
+BOILER_DUPLICATE = "❌ Котёл с таким названием уже есть."
+HOUSE_DUPLICATE = "❌ Дом с таким названием уже есть."
+BOILER_NOT_FOUND = "Котёл не найден."
+HOUSE_NOT_FOUND = "Дом не найден."
+BOILER_DELETED = "🗑 Котёл удалён."
+BOILER_ARCHIVED = "🗑 Котёл убран. Его прошлые загрузки остались в отчётах."
+HOUSE_DELETED = "🗑 Дом удалён."
+CHOOSE_HOUSE_BOILER = "Какой котёл отапливает дом {house}?"
+
+
+def house_title(house: House) -> str:
+    return f"Дом {house.code}"
+
+
+def boiler_card(boiler: Boiler) -> str:
+    houses = ", ".join(h.code for h in boiler.houses) or "не привязаны"
+    return f"<b>Котёл {boiler.code}</b>\nДома: {houses}"
+
+
+def boiler_houses(boiler: Boiler) -> str:
+    return (
+        f"<b>Котёл {boiler.code}</b>\nОтметьте дома, которые он отапливает. "
+        "У дома может быть только один котёл."
+    )
+
+
+def boiler_house_button(house: House, boiler: Boiler) -> str:
+    if house.boiler_id == boiler.id:
+        return f"✅ Дом {house.code}"
+    if house.boiler is not None:
+        return f"Дом {house.code} (сейчас котёл {house.boiler.code})"
+    return f"Дом {house.code}"
+
+
+def confirm_boiler_delete(boiler: Boiler, loads_count: int) -> str:
+    text = f"Удалить котёл {boiler.code}? Его нормы загрузки будут удалены, дома отвязаны."
+    if loads_count:
+        text += (
+            f"\nПо котлу есть записи о загрузках ({loads_count}): они сохранятся в отчётах, "
+            "а сам котёл исчезнет из меню и ввода."
+        )
+    return text
+
+
+def house_card(house: House, premises_count: int) -> str:
+    boiler = house.boiler.code if house.boiler is not None else "не привязан"
+    return f"<b>Дом {house.code}</b>\nКотёл: {boiler}\nПомещений: {premises_count}"
+
+
+def confirm_house_delete(house: House, premises_count: int) -> str:
+    text = f"Удалить дом {house.code}?"
+    if premises_count:
+        text += f"\nВместе с ним будут удалены его помещения ({premises_count})."
+    return text
+
+
+USERS_MENU = "Пользователи бота. Выберите пользователя, чтобы изменить роль или отключить."
+ADD_USER_HINT = (
+    "Чтобы добавить пользователя, отправьте боту его контакт: скрепка → «Контакт» "
+    "(или откройте профиль человека → «Поделиться контактом»). "
+    "После этого выберите роль.\n\n"
+    "Если у контакта нет Telegram-аккаунта в вашей адресной книге, человек будет "
+    "добавлен по номеру телефона и получит доступ, когда откроет бота и "
+    "отправит свой номер."
+)
+ENV_ADMIN_LOCKED = "Этот администратор задан в конфигурации (ADMINS), изменить его роль в боте нельзя."
+CONTACT_EXPIRED = "Контакт не найден, отправьте его ещё раз."
+USER_NOT_FOUND = "Пользователь не найден."
+
+
+def user_line(user: User) -> str:
+    mark = "" if user.is_active else "🚫 "
+    return f"{mark}{user.full_name or user.phone or user.tg_id} — {ROLE_LABELS[user.role]}"
+
+
+def ask_role(name: str, phone: str | None, has_tg: bool) -> str:
+    text = f"Контакт: <b>{escape(name)}</b>"
+    if phone:
+        text += f", +{phone}"
+    if not has_tg:
+        text += "\n<i>Telegram ID неизвестен — пользователь получит доступ после того, как отправит боту свой номер.</i>"
+    return text + "\nВыберите роль:"
+
+
+def user_card(user: User, is_env_admin: bool) -> str:
+    lines = [
+        f"<b>{user_name(user)}</b>",
+        f"Роль: {ROLE_LABELS[user.role]}",
+        f"Телефон: {'+' + user.phone if user.phone else '—'}",
+        f"Telegram ID: {user.tg_id or 'ещё не привязан'}",
+        f"Статус: {'активен' if user.is_active else 'отключён'}",
+    ]
+    if is_env_admin:
+        lines.append("<i>Задан в конфигурации (ADMINS).</i>")
+    return "\n".join(lines)
+
+
+def role_assigned(user: User) -> str:
+    return f"✅ {user_name(user)}: роль «{ROLE_LABELS[user.role]}»."
+
+
+def user_deactivated(user: User) -> str:
+    return f"🚫 {user_name(user)} отключён."
+
+
+ROLE_GRANTED_NOTICE = "Вам открыт доступ к боту учёта брикетов. Роль: {role}. Нажмите /start."
+
+
+# --- premises ----------------------------------------------------------------
+APARTMENT_NAME = "кв. {number}"
+
+
+def residential_label(is_residential: bool) -> str:
+    return "жилое" if is_residential else "нежилое"
+
+
+def yes_no(value: bool) -> str:
+    return "да" if value else "нет"
+
+
+def fmt_area(value: Decimal) -> str:
+    return f"{fmt_num(value, 2)} м²"
+
+
+def houses_overview(rows: list[tuple[House, list[Premise]]]) -> str:
+    lines = ["<b>Помещения по домам</b>", ""]
+    for house, units in rows:
+        living = sum((p.area for p in units if p.is_residential), Decimal(0))
+        other = sum((p.area for p in units if not p.is_residential), Decimal(0))
+        line = (
+            f"Дом {house_label(house.code)}: помещений {len(units)}, "
+            f"жилая площадь {fmt_area(living)}, нежилая {fmt_area(other)}"
+        )
+        if house.total_area:
+            line += f", общая площадь дома {fmt_area(house.total_area)}"
+        lines.append(line)
+    if not rows:
+        lines.append("Дома ещё не заведены. Администратор добавляет их в «" + BTN_MANAGE + "» → «Дома».")
+    lines += ["", "Выберите дом. Список можно загрузить файлом Excel (см. /help)."]
+    return "\n".join(lines)
+
+
+def house_premises(house: House, units: list[Premise], page: int, pages: int) -> str:
+    total = sum((p.area for p in units), Decimal(0))
+    lines = [
+        f"<b>Дом {house_label(house.code)}</b>",
+        f"Помещений: {len(units)}, сумма площадей: {fmt_area(total)}",
+        "Общая площадь дома: "
+        + (fmt_area(house.total_area) if house.total_area else "не задана (берётся сумма площадей)"),
+    ]
+    if pages > 1:
+        lines.append(f"Страница {page + 1} из {pages}")
+    return "\n".join(lines)
+
+
+def premise_button(premise: Premise) -> str:
+    mark = "" if premise.is_residential else " · нежилое"
+    return f"{premise.name} — {fmt_area(premise.area)}{mark}"
+
+
+def premise_card(premise: Premise) -> str:
+    return (
+        f"Дом {house_label(premise.house.code)}\n"
+        f"Помещение: <b>{escape(premise.name)}</b>\n"
+        f"Площадь: {fmt_area(premise.area)}\n"
+        f"Тип: {residential_label(premise.is_residential)}"
+    )
+
+
+ASK_PREMISE_NAME = "Отправьте название помещения, например <code>кв. 12</code> или <code>Магазин</code>."
+ASK_PREMISE_AREA = "Отправьте площадь помещения в м², например <code>45.6</code>."
+ASK_PREMISE_KIND = "Помещение жилое?"
+ASK_HOUSE_TOTAL = (
+    "Отправьте общую площадь дома в м². Отправьте <code>0</code>, чтобы сбросить "
+    "(тогда в расчёте берётся сумма площадей помещений)."
+)
+BAD_PREMISE_NAME = "❌ Название должно быть непустым и не длиннее 64 символов."
+BAD_PREMISE_AREA = "❌ Площадь должна быть положительным числом, например <code>45.6</code>."
+PREMISE_DUPLICATE = "❌ Помещение с таким названием в этом доме уже есть."
+PREMISE_NOT_FOUND = "Помещение не найдено."
+PREMISE_SAVED = "✅ Сохранено."
+CONFIRM_PREMISE_DELETE = "Удалить помещение «{name}»?"
+PREMISE_DELETED = "🗑 Помещение удалено."
+HOUSE_TOTAL_SAVED = "✅ Общая площадь дома сохранена."
+INPUT_EXPIRED = "Ввод устарел, начните заново."
+
+
+def premises_imported(premises: int, totals: int) -> str:
+    return f"✅ Загружено: помещений — {premises}, общих площадей домов — {totals}."
+
+
+def unknown_house(line: int, house: str, known: list[str]) -> str:
+    listed = ", ".join(known) if known else "пока ни одного"
+    return (
+        f"❌ Строка {line}: дома «{escape(house)}» нет в справочнике (дома: {listed}). "
+        "Ничего не загружено. Дома добавляет администратор: «" + BTN_MANAGE + "» → «Дома»."
+    )
+
+
+def table_error(line: int, reason: str) -> str:
+    return f"❌ Ошибка в файле, строка {line}: {escape(reason)}"
+
+
+# --- load norms --------------------------------------------------------------
+NORMS_MENU = (
+    "Рекомендуемая загрузка по диапазонам температуры. Если кочегар вводит "
+    "значение вне рекомендуемого, бот просит подтверждение. Выберите котёл:"
+)
+ASK_NORM = (
+    "Отправьте строку: <code>t_от t_до кг_мин кг_макс</code>. Граница «от» входит "
+    "в диапазон, «до» — нет; <code>*</code> — без границы.\n"
+    "Чтобы получить диапазон в целых градусах как в бумажной таблице, ставьте "
+    "границы на половинах: <code>-9.5 -4.5 50 50</code> — это −9…−5°C, 50 кг; "
+    "<code>* -9.5 60 70</code> — −10°C и ниже, 60–70 кг; "
+    "<code>5 * 30 30</code> — +5°C и выше."
+)
+BAD_NORM_FORMAT = "❌ Не удалось разобрать строку.\n" + ASK_NORM
+BAD_NORM_RANGE = "❌ Нижняя граница должна быть меньше верхней, а кг_мин — не больше кг_макс."
+NORM_OVERLAP = "❌ Диапазон пересекается с уже заданным для этого котла. Сначала удалите старый."
+NORM_NOT_FOUND = "Строка не найдена."
+
+
+def norms_table(boiler: Boiler, norms: list[LoadNorm]) -> str:
+    lines = [f"<b>{boiler_label(boiler)}</b> — нормы загрузки", ""]
+    if not norms:
+        lines.append("Таблица пуста: проверка количества не выполняется.")
+    for norm in norms:
+        lines.append(f"{norm_range(norm)}: <b>{norm_kg(norm)}</b>")
+    if norms:
+        lines += ["", "Чтобы изменить диапазон, удалите его и добавьте заново."]
+    return "\n".join(lines)
+
+
+def norm_button(norm: LoadNorm) -> str:
+    return f"🗑 {norm_range(norm)}: {norm_kg(norm)}"
+
+
+TABLE_BAD_FILE = "❌ Нужен файл Excel (.xlsx) или CSV (UTF-8 / Windows-1251) размером до 2 МБ."

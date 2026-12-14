@@ -1,0 +1,577 @@
+"""End-to-end flows through the dispatcher against a real PostgreSQL."""
+
+from __future__ import annotations
+
+import io
+import re
+from decimal import Decimal
+
+from openpyxl import load_workbook
+import pytest
+from sqlalchemy import select
+
+from bot import texts
+from bot.models import Boiler, BriquettePrice, House, Load, LoadEdit, LoadNorm, Premise, Role, User
+
+from .conftest import ADMIN_ID, buttons_of, menu_of, texts_of
+
+STOKER, ACCOUNTANT, VIEWER, STRANGER = 2001, 2002, 2003, 2999
+
+
+async def _add(client, uid: int, role: Role, phone: str = "+380500000000") -> None:
+    await client.contact(ADMIN_ID, phone, uid, name=f"U{uid}")
+    await client.click(ADMIN_ID, f"us:new:{role.value}")
+
+
+async def _all(sessionmaker, model):
+    async with sessionmaker() as session:
+        return list((await session.scalars(select(model).order_by(model.id))).all())
+
+
+def _data(calls) -> list[str]:
+    return [data for _, data in buttons_of(calls)]
+
+
+async def test_access_and_menus(client, sessionmaker):
+    # Unknown people get no menu and no data
+    calls = await client.text(STRANGER, "/start")
+    assert str(STRANGER) in texts_of(calls)
+    assert menu_of(calls) == [texts.BTN_SHARE_PHONE]
+    assert texts.BTN_STATS not in menu_of(await client.text(STRANGER, "2a-40"))
+    assert texts.FORBIDDEN in texts_of(await client.click(STRANGER, "st:p:today"))
+    assert await _all(sessionmaker, Load) == []
+
+    # The env admin is created on first contact and sees everything
+    assert set(menu_of(await client.text(ADMIN_ID, "/start"))) == set(texts.MENU_BUTTONS)
+
+    await _add(client, STOKER, Role.STOKER, "+380501111111")
+    await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
+    await _add(client, VIEWER, Role.USER, "+380503333333")
+
+    assert set(menu_of(await client.text(STOKER, "/start"))) == {
+        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_HELP
+    }
+    assert set(menu_of(await client.text(ACCOUNTANT, "/start"))) == {
+        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_HELP
+    }
+    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_HELP}
+
+    # The daily journal is available to every role, even on an empty day
+    for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
+        assert texts_of(await client.text(uid, texts.BTN_JOURNAL)) == texts.JOURNAL_DAY_EMPTY
+    assert texts.BTN_JOURNAL not in menu_of(await client.text(STRANGER, texts.BTN_JOURNAL))
+
+    # Every role can view the consumption summary
+    for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
+        assert buttons_of(await client.text(uid, texts.BTN_STATS))
+        summary = texts_of(await client.click(uid, "st:s:today:all"))
+        assert "Котёл 2А: " in summary and "дома" not in summary.lower() and "2Б" not in summary
+        assert texts_of(await client.text(uid, "/help"))
+
+    # Role boundaries
+    assert texts.UNKNOWN in texts_of(await client.text(VIEWER, "2a-40"))
+    assert texts.UNKNOWN in texts_of(await client.text(ACCOUNTANT, "2a-40"))
+    assert texts.UNKNOWN in texts_of(await client.text(STOKER, texts.BTN_REPORTS))
+    assert texts.UNKNOWN in texts_of(await client.text(STOKER, texts.BTN_PREMISES))
+    for uid in (ACCOUNTANT, STOKER, VIEWER):
+        assert texts.UNKNOWN in texts_of(await client.text(uid, texts.BTN_MANAGE))
+    for uid, data in (
+        (VIEWER, "ld:b:1"), (VIEWER, "ld:ok:1:40"), (VIEWER, "ac:price"), (STOKER, "ac:month:0"),
+        (STOKER, "pr:h:1:0"), (VIEWER, "pr:add:1"), (ACCOUNTANT, "us:list"), (ACCOUNTANT, "mg:menu"), (ACCOUNTANT, "mg:boilers"),
+        (STOKER, "bl:add"), (ACCOUNTANT, "bl:dd:1"), (ACCOUNTANT, "hs:add"), (STOKER, "hs:dd:1"),
+        (STOKER, "us:role:1:admin"), (ACCOUNTANT, "nm:b:1"), (STOKER, "nm:add:1"),
+    ):
+        assert texts.FORBIDDEN in texts_of(await client.click(uid, data))
+    assert await _all(sessionmaker, Load) == []
+    assert await _all(sessionmaker, Premise) == []
+
+
+async def test_stoker_loads_and_corrections(client, sessionmaker):
+    await _add(client, STOKER, Role.STOKER)
+
+    reply = texts_of(await client.text(STOKER, "2А-90"))
+    assert "90" in reply and "−3.5" in reply
+    client.weather.temp = None
+    await client.text(STOKER, "2a-35,5")
+    await client.text(STOKER, "4-30")
+
+    loads = await _all(sessionmaker, Load)
+    assert [(l.boiler.code, l.kg, l.temp_c) for l in loads] == [
+        ("2А", Decimal("90.0"), Decimal("-3.5")),
+        ("2А", Decimal("35.5"), None),
+        ("4", Decimal("30.0"), None),
+    ]
+    assert all(l.loaded_at is not None for l in loads)
+
+    # There is no boiler 2B: the message is rejected, not redirected to 2A
+    for text in ("2б-40", "2Б-40", "2b-40"):
+        reply = texts_of(await client.text(STOKER, text))
+        assert "❌" in reply and "2А, 4, 4Б" in reply
+    # Other unparseable input and the 100 kg limit
+    for bad in ("hello", "9-40", "4-0", "4-101", "2а-400"):
+        assert "❌" in texts_of(await client.text(STOKER, bad))
+    assert "✅" in texts_of(await client.text(STOKER, "4б-100"))
+    assert len(await _all(sessionmaker, Load)) == 4
+
+    # Menu path: exactly the three boilers, then type the weight
+    boilers = buttons_of(await client.text(STOKER, texts.BTN_LOAD))
+    assert _data(boilers and await client.text(STOKER, texts.BTN_LOAD)) == ["ld:b:1", "ld:b:2", "ld:b:3"]
+    await client.click(STOKER, "ld:b:3")
+    assert "❌" in texts_of(await client.text(STOKER, "abc"))
+    assert "❌" in texts_of(await client.text(STOKER, "150"))
+    await client.text(STOKER, "25")
+    assert (await _all(sessionmaker, Load))[-1].boiler.code == "4Б"
+
+    # Fix the 90 kg typo
+    listed = buttons_of(await client.text(STOKER, texts.BTN_FIX))
+    assert len(listed) == 5
+    first_id = loads[0].id
+    await client.click(STOKER, f"ld:e:{first_id}")
+    assert "❌" in texts_of(await client.text(STOKER, "400"))  # the limit applies to edits too
+    assert "90" in texts_of(await client.text(STOKER, "40"))
+    # Delete another one
+    await client.click(STOKER, f"ld:d:{loads[2].id}")
+    await client.click(STOKER, f"ld:dd:{loads[2].id}")
+
+    loads = await _all(sessionmaker, Load)
+    assert loads[0].kg == Decimal("40.0") and loads[2].is_deleted
+    edits = await _all(sessionmaker, LoadEdit)
+    assert [(e.load_id, e.action, e.old_kg, e.new_kg) for e in edits] == [
+        (first_id, "edit", Decimal("90.0"), Decimal("40.0")),
+        (loads[2].id, "delete", Decimal("30.0"), None),
+    ]
+    assert edits[0].editor.tg_id == STOKER
+
+    # Deleted loads disappear from statistics, edits are reflected
+    summary = texts_of(await client.click(STOKER, "st:s:today:all"))
+    assert "75.5" in summary and "200.5" in summary  # boiler 2A total and grand total
+    assert "35.5" in texts_of(await client.click(STOKER, "st:s:today:1"))
+
+    # A stoker cannot touch somebody else's record, an admin can
+    await client.text(ADMIN_ID, "4-10")
+    foreign = (await _all(sessionmaker, Load))[-1]
+    assert texts.FORBIDDEN in texts_of(await client.click(STOKER, f"ld:e:{foreign.id}"))
+    await client.click(ADMIN_ID, f"ld:e:{first_id}")
+    await client.text(ADMIN_ID, "45")
+    assert (await _all(sessionmaker, Load))[0].kg == Decimal("45.0")
+
+    # Today's journal: one plain message for any role, deleted loads excluded
+    await _add(client, VIEWER, Role.USER, "+380503333333")
+    for uid in (VIEWER, STOKER, ADMIN_ID):
+        calls = await client.text(uid, texts.BTN_JOURNAL)
+        assert [type(c).__name__ for c in calls] == ["SendMessage"]
+        assert re.sub(r"\d\d:\d\d", "HH:MM", texts_of(calls)) == (
+            "Котел 2а:\nHH:MM - 45кг (U2001)\nHH:MM - 35.5кг (U2001)\n\n"
+            "Котел 4:\nHH:MM - 10кг (User1000)\n\n"
+            "Котел 4б:\nHH:MM - 100кг (U2001)\nHH:MM - 25кг (U2001)"
+        )
+
+    journal = texts_of(await client.click(ADMIN_ID, "ac:journal"))
+    assert "90" in journal and "45" in journal
+
+
+async def test_load_norms(client, sessionmaker):
+    await _add(client, STOKER, Role.STOKER)
+    client.weather.temp = -7.0
+
+    # Empty table: nothing is checked
+    assert "✅" in texts_of(await client.text(STOKER, "2а-100"))
+
+    # The admin fills the table for boiler 2A (id 1)
+    assert _data(await client.click(ADMIN_ID, "nm:list")) == ["nm:b:1", "nm:b:2", "nm:b:3", "mg:menu"]
+    await client.click(ADMIN_ID, "nm:add:1")
+    assert texts.BAD_NORM_FORMAT in texts_of(await client.text(ADMIN_ID, "cold 30"))
+    assert texts.BAD_NORM_RANGE in texts_of(await client.text(ADMIN_ID, "-5 -10 30 40"))
+    assert "30–40" in texts_of(await client.text(ADMIN_ID, "-10 -5 30 40"))
+    await client.click(ADMIN_ID, "nm:add:1")
+    assert texts.NORM_OVERLAP in texts_of(await client.text(ADMIN_ID, "-6 0 20 30"))
+    assert "20–30" in texts_of(await client.text(ADMIN_ID, "-5 * 20 30"))
+    rows = await _all(sessionmaker, LoadNorm)
+    assert [(n.boiler_id, n.temp_from, n.temp_to, n.kg_min, n.kg_max) for n in rows] == [
+        (1, Decimal("-10.0"), Decimal("-5.0"), Decimal("30.0"), Decimal("40.0")),
+        (1, Decimal("-5.0"), None, Decimal("20.0"), Decimal("30.0")),
+    ]
+    before = len(await _all(sessionmaker, Load))
+
+    # Within the recommended range: saved at once
+    assert "✅" in texts_of(await client.text(STOKER, "2а-35"))
+    # Outside: the bot asks, nothing is stored until confirmed
+    calls = await client.text(STOKER, "2а-80")
+    assert "⚠" in texts_of(calls) and "30–40" in texts_of(calls)
+    assert _data(calls) == ["ld:ok:1:80.0", "ld:no"]
+    assert len(await _all(sessionmaker, Load)) == before + 1
+    assert texts.LOAD_REJECTED in texts_of(await client.click(STOKER, "ld:no"))
+    assert len(await _all(sessionmaker, Load)) == before + 1
+    await client.text(STOKER, "2а-80")
+    assert "✅" in texts_of(await client.click(STOKER, "ld:ok:1:80.0"))
+    loads = await _all(sessionmaker, Load)
+    assert len(loads) == before + 2 and loads[-1].kg == Decimal("80.0")
+    # A forged confirmation cannot bypass the hard limit
+    assert "❌" in texts_of(await client.click(STOKER, "ld:ok:1:999"))
+    assert len(await _all(sessionmaker, Load)) == before + 2
+
+    # The same check through the menu path
+    await client.click(STOKER, "ld:b:1")
+    assert _data(await client.text(STOKER, "10")) == ["ld:ok:1:10.0", "ld:no"]
+
+    # Other boilers and uncovered temperatures are not checked
+    assert "✅" in texts_of(await client.text(STOKER, "4-100"))
+    client.weather.temp = -20.0
+    assert "✅" in texts_of(await client.text(STOKER, "2а-100"))
+    # The second range applies at -5 and above
+    client.weather.temp = -5.0
+    assert "20–30" in texts_of(await client.text(STOKER, "2а-35"))
+    # No temperature, no check
+    client.weather.temp = None
+    assert "✅" in texts_of(await client.text(STOKER, "2а-100"))
+
+    # Deleting a row switches the check off again
+    client.weather.temp = -7.0
+    await client.click(ADMIN_ID, f"nm:del:{rows[0].id}")
+    assert len(await _all(sessionmaker, LoadNorm)) == 1
+    assert "✅" in texts_of(await client.text(STOKER, "2а-100"))
+
+
+async def test_custom_period_and_menu_escape(client, sessionmaker):
+    await _add(client, STOKER, Role.STOKER)
+    await client.text(STOKER, "4-30")
+
+    await client.click(STOKER, "st:p:custom")
+    assert "❌" in texts_of(await client.text(STOKER, "yesterday"))
+    assert buttons_of(await client.text(STOKER, "01.01.2020-05.01.2020"))
+    old = texts_of(await client.click(STOKER, "st:s:custom:all"))
+    assert "01.01.2020" in old and "30" not in old.split("05.01.2020")[1]
+    month = texts_of(await client.click(STOKER, "st:s:month:2"))
+    assert "30" in month
+
+    # A menu button pressed while the bot waits for input is not eaten as input
+    await client.click(STOKER, "ld:b:1")
+    assert buttons_of(await client.text(STOKER, texts.BTN_STATS))
+    await client.text(STOKER, "/cancel")
+    assert len(await _all(sessionmaker, Load)) == 1
+
+
+async def test_premises_management(client, sessionmaker):
+    await _add(client, ACCOUNTANT, Role.ACCOUNTANT)
+    houses = {h.code: h.id for h in await _all(sessionmaker, House)}
+    h2a = houses["2А"]
+
+    calls = await client.text(ACCOUNTANT, texts.BTN_PREMISES)
+    assert sorted(_data(calls)) == sorted([f"pr:h:{i}:0" for i in houses.values()] + ["pr:export"])
+
+    # Add: name -> area -> residential flag
+    await client.click(ACCOUNTANT, f"pr:add:{h2a}")
+    assert texts.BAD_PREMISE_NAME in texts_of(await client.text(ACCOUNTANT, "x" * 65))
+    await client.text(ACCOUNTANT, "  кв.  1 ")
+    assert texts.BAD_PREMISE_AREA in texts_of(await client.text(ACCOUNTANT, "big"))
+    assert _data(await client.text(ACCOUNTANT, "45,6")) == ["pr:new:1", "pr:new:0"]
+    assert await _all(sessionmaker, Premise) == []
+    assert "кв. 1" in texts_of(await client.click(ACCOUNTANT, "pr:new:1"))
+    # A stale button does not create a second one
+    assert texts.INPUT_EXPIRED in texts_of(await client.click(ACCOUNTANT, "pr:new:1"))
+
+    # The admin adds a non-residential one to the same house
+    await client.click(ADMIN_ID, f"pr:add:{h2a}")
+    assert texts.PREMISE_DUPLICATE in texts_of(await client.text(ADMIN_ID, "кв. 1"))
+    await client.text(ADMIN_ID, "Магазин")
+    await client.text(ADMIN_ID, "80")
+    await client.click(ADMIN_ID, "pr:new:0")
+
+    units = await _all(sessionmaker, Premise)
+    assert [(u.house_id, u.name, u.area, u.is_residential) for u in units] == [
+        (h2a, "кв. 1", Decimal("45.60"), True),
+        (h2a, "Магазин", Decimal("80.00"), False),
+    ]
+    flat, shop = units
+
+    # Listing
+    calls = await client.click(ACCOUNTANT, f"pr:h:{h2a}:0")
+    assert "125.60" in texts_of(calls)
+    assert _data(calls)[:2] == [f"pr:c:{flat.id}", f"pr:c:{shop.id}"]
+    labels = [label for label, _ in buttons_of(calls)]
+    assert "45.60" in labels[0] and "нежилое" in labels[1]
+
+    # Editing: name, area, flag
+    await client.click(ACCOUNTANT, f"pr:n:{flat.id}")
+    assert texts.PREMISE_DUPLICATE in texts_of(await client.text(ACCOUNTANT, "Магазин"))
+    await client.text(ACCOUNTANT, "кв. 1а")
+    await client.click(ACCOUNTANT, f"pr:a:{flat.id}")
+    assert texts.BAD_PREMISE_AREA in texts_of(await client.text(ACCOUNTANT, "0"))
+    await client.text(ACCOUNTANT, "50")
+    await client.click(ACCOUNTANT, f"pr:t:{shop.id}")
+    units = await _all(sessionmaker, Premise)
+    assert [(u.name, u.area, u.is_residential) for u in units] == [
+        ("кв. 1а", Decimal("50.00"), True),
+        ("Магазин", Decimal("80.00"), True),
+    ]
+    await client.click(ACCOUNTANT, f"pr:t:{shop.id}")
+
+    # Explicit total area of the house: set and reset
+    await client.click(ACCOUNTANT, f"pr:ht:{h2a}")
+    await client.text(ACCOUNTANT, "500")
+    assert next(h for h in await _all(sessionmaker, House) if h.id == h2a).total_area == Decimal("500.00")
+    await client.click(ACCOUNTANT, f"pr:ht:{h2a}")
+    await client.text(ACCOUNTANT, "0")
+    assert next(h for h in await _all(sessionmaker, House) if h.id == h2a).total_area is None
+
+    # Deleting asks first
+    await client.click(ACCOUNTANT, f"pr:d:{shop.id}")
+    assert len(await _all(sessionmaker, Premise)) == 2
+    await client.click(ACCOUNTANT, f"pr:dd:{shop.id}")
+    assert [u.name for u in await _all(sessionmaker, Premise)] == ["кв. 1а"]
+    assert texts.PREMISE_NOT_FOUND in texts_of(await client.click(ACCOUNTANT, f"pr:c:{shop.id}"))
+
+    # Pagination of a long list loaded from CSV by the accountant
+    csv = "\n".join(f"4;кв. {n};30" for n in range(1, 46)).encode()
+    assert "45" in texts_of(await client.document(ACCOUNTANT, csv))
+    first = await client.click(ACCOUNTANT, f"pr:h:{houses['4']}:0")
+    assert [label.split(" — ")[0] for label, _ in buttons_of(first)[:3]] == ["кв. 1", "кв. 2", "кв. 3"]
+    assert f"pr:h:{houses['4']}:1" in _data(first)
+    last = await client.click(ACCOUNTANT, f"pr:h:{houses['4']}:2")
+    assert len([d for d in _data(last) if d.startswith("pr:c:")]) == 5
+    assert "❌" in texts_of(await client.document(ACCOUNTANT, b"2a;1;60\n77;1;10\n"))
+
+    # Excel round trip: export, edit in a spreadsheet, send back
+    await client.click(ACCOUNTANT, f"pr:ht:{houses['4']}")
+    await client.text(ACCOUNTANT, "2000")
+    exported = next(
+        c for c in await client.click(ACCOUNTANT, "pr:export") if type(c).__name__ == "SendDocument"
+    )
+    book = load_workbook(io.BytesIO(exported.document.data))
+    sheet = book.active
+    table = [row for row in sheet.iter_rows(min_row=2, values_only=True)]
+    assert ("2А", "кв. 1а", 50, "да") in table and ("4", "*", 2000, None) in table
+    assert len(table) == 47
+    for row in sheet.iter_rows(min_row=2):
+        if row[1].value == "кв. 1а":
+            row[2].value, row[3].value = 55.5, "нет"
+    sheet.append(["4Б", "Склад", 12, "нет"])
+    edited = io.BytesIO()
+    book.save(edited)
+    assert "✅" in texts_of(await client.document(ACCOUNTANT, edited.getvalue()))
+    units = {(u.house_id, u.name): u for u in await _all(sessionmaker, Premise)}
+    assert len(units) == 47
+    assert units[(h2a, "кв. 1а")].area == Decimal("55.50") and not units[(h2a, "кв. 1а")].is_residential
+    assert units[(houses["4Б"], "Склад")].area == Decimal("12.00")
+    assert "❌" in texts_of(await client.document(ACCOUNTANT, b"PK\x03\x04 broken"))
+
+
+async def test_accounting(client, sessionmaker):
+    await _add(client, STOKER, Role.STOKER)
+    await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
+    for _ in range(3):
+        await client.text(STOKER, "2a-100")
+    await client.text(STOKER, "4-100")
+
+    # The reports menu has no debt calculation: that is not the bot's job
+    menu = _data(await client.text(ACCOUNTANT, texts.BTN_REPORTS))
+    assert menu == ["ac:month:0", "ac:month:-1", "ac:price", "ac:journal"]
+    assert texts.FORBIDDEN in texts_of(await client.click(ACCOUNTANT, "ac:debt:0"))
+
+    # Without a price the report has totals only
+    assert texts.NO_PRICE in texts_of(await client.click(ACCOUNTANT, "ac:month:0"))
+    await client.click(ACCOUNTANT, "ac:price")
+    assert texts.BAD_PRICE in texts_of(await client.text(ACCOUNTANT, "free"))
+    await client.text(ACCOUNTANT, "10 000,50")
+    await client.click(ACCOUNTANT, "ac:price")
+    await client.text(ACCOUNTANT, "10000")
+    prices = await _all(sessionmaker, BriquettePrice)
+    assert [p.price_per_ton for p in prices] == [Decimal("10000.50"), Decimal("10000.00")]
+
+    calls = await client.click(ACCOUNTANT, "ac:month:0")
+    assert "4 000" in texts_of(calls)  # 400 kg at 10 000 per ton
+    document = next(c for c in calls if type(c).__name__ == "SendDocument")
+    book = load_workbook(io.BytesIO(document.document.data))
+    summary = [r for r in book[texts.XLSX_SUMMARY_SHEET].iter_rows(min_row=5, values_only=True)]
+    assert summary == [("2А", 300, 3000), ("4", 100, 1000), ("4Б", 0, 0)]
+    grid = book[texts.XLSX_DAILY_SHEET]
+    assert [c.value for c in grid[1]] == [None, "Котел 2а", "Котел 4", "Котел 4б", "ВСЕГО"]
+    filled = [
+        [c.value for c in row[1:4]]
+        for row in grid.iter_rows(min_row=4)
+        if any(c.value is not None for c in row[1:4])
+    ]
+    assert filled == [[300, 100, None]]  # all loads of this test fall into one slot
+    # Previous month is empty: text only
+    calls = await client.click(ACCOUNTANT, "ac:month:-1")
+    assert not any(type(c).__name__ == "SendDocument" for c in calls)
+
+
+async def test_user_management(client, sessionmaker):
+    # Contact without a Telegram id: registered by phone, bound on first visit
+    await client.contact(ADMIN_ID, "+380 50 444-44-44", None, name="Petro")
+    await client.click(ADMIN_ID, "us:new:stoker")
+    users = await _all(sessionmaker, User)
+    pending = next(u for u in users if u.phone == "380504444444")
+    assert pending.tg_id is None and pending.role == "stoker"
+
+    newcomer = 3001
+    assert menu_of(await client.text(newcomer, "/start")) == [texts.BTN_SHARE_PHONE]
+    # Somebody else's contact is rejected, a wrong number is not found
+    assert texts.FOREIGN_CONTACT in texts_of(await client.contact(newcomer, "380504444444", 555))
+    assert str(newcomer) in texts_of(await client.contact(newcomer, "380509999999", newcomer))
+    calls = await client.contact(newcomer, "380504444444", newcomer)
+    assert texts.BTN_LOAD in menu_of(calls)
+    assert "✅" in texts_of(await client.text(newcomer, "4-20"))
+
+    # Role change and deactivation through the user card
+    listing = buttons_of(await client.click(ADMIN_ID, "us:list"))
+    assert f"us:card:{pending.id}" in [data for _, data in listing]
+    await client.click(ADMIN_ID, f"us:role:{pending.id}:user")
+    assert texts.UNKNOWN in texts_of(await client.text(newcomer, "4-20"))
+    await client.click(ADMIN_ID, f"us:off:{pending.id}")
+    assert menu_of(await client.text(newcomer, "/start")) == [texts.BTN_SHARE_PHONE]
+    # Re-adding by contact re-activates the same row
+    await client.contact(ADMIN_ID, "380504444444", newcomer)
+    await client.click(ADMIN_ID, "us:new:accountant")
+    assert texts.BTN_REPORTS in menu_of(await client.text(newcomer, "/start"))
+    assert len(await _all(sessionmaker, User)) == 2
+
+    # Admins from the environment cannot be demoted or disabled
+    admin = next(u for u in await _all(sessionmaker, User) if u.tg_id == ADMIN_ID)
+    assert texts.ENV_ADMIN_LOCKED in texts_of(await client.click(ADMIN_ID, f"us:role:{admin.id}:user"))
+    assert texts.ENV_ADMIN_LOCKED in texts_of(await client.click(ADMIN_ID, f"us:off:{admin.id}"))
+    assert texts.ENV_ADMIN_LOCKED in texts_of(await client.contact(ADMIN_ID, "380500000001", ADMIN_ID))
+    # A cancelled or stale role choice creates nobody
+    await client.contact(ADMIN_ID, "380505555555", 4001)
+    await client.click(ADMIN_ID, "us:new:cancel")
+    assert texts.CONTACT_EXPIRED in texts_of(await client.click(ADMIN_ID, "us:new:stoker"))
+    assert len(await _all(sessionmaker, User)) == 2
+
+
+@pytest.mark.empty_db
+async def test_fresh_deployment_is_set_up_from_the_ui(client, sessionmaker):
+    """With an empty database the admin builds the whole registry in the bot."""
+    await _add(client, STOKER, Role.STOKER)
+    await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
+
+    # Nothing exists yet and nothing breaks
+    assert texts.NO_BOILERS in texts_of(await client.text(STOKER, texts.BTN_LOAD))
+    assert texts.NO_BOILERS in texts_of(await client.text(STOKER, "2а-40"))
+    assert texts.JOURNAL_DAY_EMPTY in texts_of(await client.text(STOKER, texts.BTN_JOURNAL))
+    assert "Итого" not in texts_of(await client.click(STOKER, "st:s:today:all"))
+    assert "пока не заведены" in texts_of(await client.text(STOKER, "/help"))
+    assert "ещё не заведены" in texts_of(await client.text(ACCOUNTANT, texts.BTN_PREMISES))
+    assert "❌" in texts_of(await client.document(ACCOUNTANT, "2а;кв. 1;40".encode()))
+    assert await _all(sessionmaker, Load) == [] and await _all(sessionmaker, Premise) == []
+
+    # The single admin entry point
+    assert texts.BTN_MANAGE in menu_of(await client.text(ADMIN_ID, "/start"))
+    assert _data(await client.text(ADMIN_ID, texts.BTN_MANAGE)) == [
+        "mg:boilers", "mg:houses", "nm:list", "us:list"
+    ]
+
+    # Boilers
+    assert _data(await client.click(ADMIN_ID, "mg:boilers")) == ["bl:add", "mg:menu"]
+    await client.click(ADMIN_ID, "bl:add")
+    assert texts.BAD_REGISTRY_NAME in texts_of(await client.text(ADMIN_ID, "котёл № 1"))
+    assert "Котёл 2А" in texts_of(await client.text(ADMIN_ID, "2a"))
+    await client.click(ADMIN_ID, "bl:add")
+    assert texts.BOILER_DUPLICATE in texts_of(await client.text(ADMIN_ID, "2А"))
+    await client.text(ADMIN_ID, "4")
+    await client.click(ADMIN_ID, "bl:add")
+    await client.text(ADMIN_ID, "4b")
+    boilers = {b.code: b.id for b in await _all(sessionmaker, Boiler)}
+    assert list(boilers) == ["2А", "4", "4Б"]
+
+    # Houses
+    for name in ("2а", "2б", "4", "4б"):
+        await client.click(ADMIN_ID, "hs:add")
+        await client.text(ADMIN_ID, name)
+    await client.click(ADMIN_ID, "hs:add")
+    assert texts.HOUSE_DUPLICATE in texts_of(await client.text(ADMIN_ID, "2B"))
+    await client.text(ADMIN_ID, "/cancel")
+    houses = {h.code: h.id for h in await _all(sessionmaker, House)}
+    assert list(houses) == ["2А", "2Б", "4", "4Б"]
+    assert all(h.boiler_id is None for h in await _all(sessionmaker, House))
+
+    # Linking: from the boiler side (toggle) and from the house side (choice)
+    b2a = boilers["2А"]
+    calls = await client.click(ADMIN_ID, f"bl:h:{b2a}")
+    assert len(_data(calls)) == 5
+    await client.click(ADMIN_ID, f"bl:t:{b2a}:{houses['2А']}")
+    calls = await client.click(ADMIN_ID, f"bl:t:{b2a}:{houses['2Б']}")
+    assert [label for label, _ in buttons_of(calls)][:2] == ["✅ Дом 2А", "✅ Дом 2Б"]
+    assert "2А, 2Б" in texts_of(await client.click(ADMIN_ID, f"bl:c:{b2a}"))
+    calls = await client.click(ADMIN_ID, f"hs:b:{houses['4']}")
+    assert _data(calls)[:4] == [f"hs:sb:{houses['4']}:{i}" for i in (*boilers.values(), 0)]
+    assert "Котёл: 4\n" in texts_of(await client.click(ADMIN_ID, f"hs:sb:{houses['4']}:{boilers['4']}"))
+    await client.click(ADMIN_ID, f"hs:sb:{houses['4Б']}:{boilers['4Б']}")
+    links = {h.code: h.boiler.code if h.boiler else None for h in await _all(sessionmaker, House)}
+    assert links == {"2А": "2А", "2Б": "2А", "4": "4", "4Б": "4Б"}
+    # Re-linking a house moves it; unlinking leaves it without a boiler
+    await client.click(ADMIN_ID, f"bl:t:{boilers['4']}:{houses['2Б']}")
+    await client.click(ADMIN_ID, f"bl:t:{boilers['4']}:{houses['2Б']}")
+    assert next(h for h in await _all(sessionmaker, House) if h.code == "2Б").boiler_id is None
+    await client.click(ADMIN_ID, f"hs:sb:{houses['2Б']}:{b2a}")
+
+    # Everything works with the registry built by hand
+    assert "✅" in texts_of(await client.text(STOKER, "2а-40"))
+    assert "✅" in texts_of(await client.text(STOKER, "4-30"))
+    reply = texts_of(await client.text(STOKER, "2б-40"))
+    assert "❌" in reply and "2А, 4, 4Б" in reply
+    assert len(_data(await client.text(STOKER, texts.BTN_LOAD))) == 3
+    assert "✅" in texts_of(await client.document(ACCOUNTANT, "2а;кв. 1;40\n2Б;кв. 1;30".encode()))
+    rejected = texts_of(await client.document(ACCOUNTANT, "2а;кв. 2;40\n9;кв. 1;30".encode()))
+    assert "Строка 2" in rejected and "«9»" in rejected and "2А, 2Б, 4, 4Б" in rejected
+    assert len(await _all(sessionmaker, Premise)) == 2  # the rejected table changed nothing
+    await client.click(ADMIN_ID, f"nm:add:{b2a}")
+    assert "30–40" in texts_of(await client.text(ADMIN_ID, "* * 30 40"))
+
+    # Renaming: the stoker uses the new name at once, history stays attached
+    await client.click(ADMIN_ID, f"bl:n:{b2a}")
+    assert texts.BOILER_DUPLICATE in texts_of(await client.text(ADMIN_ID, "4"))
+    assert "Котёл 2" in texts_of(await client.text(ADMIN_ID, "2"))
+    assert "❌" in texts_of(await client.text(STOKER, "2а-35"))
+    assert "✅" in texts_of(await client.text(STOKER, "2-35"))
+    assert "Котел 2:" in texts_of(await client.text(STOKER, texts.BTN_JOURNAL))
+    await client.click(ADMIN_ID, f"hs:n:{houses['2Б']}")
+    assert "Дом 2В" in texts_of(await client.text(ADMIN_ID, "2в"))
+
+    # Deleting a boiler that has loads only archives it
+    calls = await client.click(ADMIN_ID, f"bl:d:{b2a}")
+    assert "(2)" in texts_of(calls) and _data(calls) == [f"bl:dd:{b2a}", f"bl:c:{b2a}"]
+    calls = await client.click(ADMIN_ID, f"bl:dd:{b2a}")
+    assert texts.BOILER_ARCHIVED in texts_of(calls)
+    assert [d for d in _data(calls) if d.startswith("bl:c:")] == [f"bl:c:{boilers['4']}", f"bl:c:{boilers['4Б']}"]
+    assert "❌" in texts_of(await client.text(STOKER, "2-35"))
+    assert len(_data(await client.text(STOKER, texts.BTN_LOAD))) == 2
+    assert await _all(sessionmaker, LoadNorm) == []
+    assert all(h.boiler_id != b2a for h in await _all(sessionmaker, House))
+    today = texts_of(await client.click(STOKER, "st:s:today:all"))
+    assert "Котёл 2: " in today and "105" in today  # 40 + 35 on the archived boiler, 30 on boiler 4
+    assert "Котел 2:" in texts_of(await client.text(STOKER, texts.BTN_JOURNAL))
+    assert texts.BOILER_NOT_FOUND in texts_of(await client.click(ADMIN_ID, f"bl:c:{b2a}"))
+    # Adding it again under the same name brings the same boiler back
+    await client.click(ADMIN_ID, "bl:add")
+    await client.text(ADMIN_ID, "2")
+    assert [(b.id, b.is_active) for b in await _all(sessionmaker, Boiler) if b.code == "2"] == [(b2a, True)]
+
+    # A boiler without loads is deleted for good
+    await client.click(ADMIN_ID, f"bl:dd:{boilers['4Б']}")
+    assert [b.code for b in await _all(sessionmaker, Boiler)] == ["2", "4"]
+    assert next(h for h in await _all(sessionmaker, House) if h.code == "4Б").boiler_id is None
+
+    # Deleting a house removes its premises
+    calls = await client.click(ADMIN_ID, f"hs:d:{houses['2А']}")
+    assert "(1)" in texts_of(calls)
+    await client.click(ADMIN_ID, f"hs:dd:{houses['2А']}")
+    assert [h.code for h in await _all(sessionmaker, House)] == ["2В", "4", "4Б"]
+    assert [p.name for p in await _all(sessionmaker, Premise)] == ["кв. 1"]
+    assert texts.HOUSE_NOT_FOUND in texts_of(await client.click(ADMIN_ID, f"hs:c:{houses['2А']}"))
+
+
+async def test_upgrade_of_names_stored_by_early_versions(sessionmaker):
+    from sqlalchemy import update
+
+    from bot.db import upgrade_data
+
+    async with sessionmaker() as session:
+        await session.execute(update(Boiler).where(Boiler.code == "2А").values(code="2A"))
+        await session.execute(update(Boiler).where(Boiler.code == "4Б").values(code="4B"))
+        await session.execute(update(House).where(House.code == "2Б").values(code="2B"))
+        await session.commit()
+        await upgrade_data(session)
+        await upgrade_data(session)  # idempotent
+    assert [b.code for b in await _all(sessionmaker, Boiler)] == ["2А", "4", "4Б"]
+    assert [h.code for h in await _all(sessionmaker, House)] == ["2А", "2Б", "4", "4Б"]

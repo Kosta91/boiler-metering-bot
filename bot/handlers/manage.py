@@ -1,0 +1,298 @@
+"""Administrator's "Management" menu: registries of boilers and houses.
+
+Users and load norms are reached from the same menu; their handlers live in
+admin.py.
+"""
+
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import keyboards as kb
+from .. import texts
+from ..filters import PLAIN_TEXT, RoleFilter
+from ..models import Boiler, House
+from ..services import registry
+
+router = Router(name="manage")
+router.message.filter(RoleFilter())
+router.callback_query.filter(RoleFilter())
+
+
+class BoilerInput(StatesGroup):
+    new = State()
+    rename = State()
+
+
+class HouseInput(StatesGroup):
+    new = State()
+    rename = State()
+
+
+def _registry_error(error: registry.RegistryError, duplicate: str) -> str:
+    return duplicate if error.reason == registry.RegistryError.DUPLICATE else texts.BAD_REGISTRY_NAME
+
+
+# --- menu --------------------------------------------------------------------
+@router.message(F.text == texts.BTN_MANAGE)
+async def menu_manage(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(texts.MANAGE_MENU, reply_markup=kb.manage_menu())
+
+
+@router.callback_query(F.data == "mg:menu")
+async def manage_menu(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.message.edit_text(texts.MANAGE_MENU, reply_markup=kb.manage_menu())
+    await callback.answer()
+
+
+# --- boilers -----------------------------------------------------------------
+async def _boiler(callback: CallbackQuery, session: AsyncSession) -> Boiler | None:
+    boiler = await registry.get_boiler(session, int(callback.data.split(":")[2]))
+    if boiler is None:
+        await callback.answer(texts.BOILER_NOT_FOUND, show_alert=True)
+    return boiler
+
+
+@router.callback_query(F.data == "mg:boilers")
+async def boilers(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    await state.clear()
+    await callback.message.edit_text(
+        texts.BOILERS_MENU, reply_markup=kb.boilers_registry(await registry.list_boilers(session))
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bl:c:"))
+async def boiler_card(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    await state.clear()
+    boiler = await _boiler(callback, session)
+    if boiler is None:
+        return
+    await callback.message.edit_text(texts.boiler_card(boiler), reply_markup=kb.boiler_card(boiler))
+    await callback.answer()
+
+
+@router.callback_query(F.data == "bl:add")
+async def boiler_add(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(BoilerInput.new)
+    await callback.message.answer(texts.ASK_BOILER_NAME)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bl:n:"))
+async def boiler_rename(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    boiler = await _boiler(callback, session)
+    if boiler is None:
+        return
+    await state.set_state(BoilerInput.rename)
+    await state.update_data(boiler_id=boiler.id)
+    await callback.message.answer(texts.ASK_BOILER_NAME)
+    await callback.answer()
+
+
+@router.message(StateFilter(BoilerInput.new, BoilerInput.rename), PLAIN_TEXT)
+async def boiler_name_entered(message: Message, state: FSMContext, session: AsyncSession) -> None:
+    try:
+        if await state.get_state() == BoilerInput.new.state:
+            boiler = await registry.create_boiler(session, message.text)
+        else:
+            data = await state.get_data()
+            boiler = await registry.get_boiler(session, data["boiler_id"])
+            if boiler is None:
+                await state.clear()
+                await message.answer(texts.BOILER_NOT_FOUND)
+                return
+            await registry.rename_boiler(session, boiler, message.text)
+    except registry.RegistryError as error:
+        await message.answer(_registry_error(error, texts.BOILER_DUPLICATE))
+        return
+    await state.clear()
+    await message.answer(texts.boiler_card(boiler), reply_markup=kb.boiler_card(boiler))
+
+
+async def _show_boiler_houses(callback: CallbackQuery, session: AsyncSession, boiler: Boiler) -> None:
+    houses = await registry.list_houses(session)
+    await callback.message.edit_text(
+        texts.boiler_houses(boiler), reply_markup=kb.boiler_houses(boiler, houses)
+    )
+
+
+@router.callback_query(F.data.startswith("bl:h:"))
+async def boiler_houses(callback: CallbackQuery, session: AsyncSession) -> None:
+    boiler = await _boiler(callback, session)
+    if boiler is None:
+        return
+    await _show_boiler_houses(callback, session, boiler)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bl:t:"))
+async def boiler_toggle_house(callback: CallbackQuery, session: AsyncSession) -> None:
+    boiler = await _boiler(callback, session)
+    if boiler is None:
+        return
+    house = await registry.get_house(session, int(callback.data.split(":")[3]))
+    if house is None:
+        await callback.answer(texts.HOUSE_NOT_FOUND, show_alert=True)
+        return
+    linked = house.boiler_id == boiler.id
+    await registry.set_house_boiler(session, house, None if linked else boiler.id)
+    await session.refresh(boiler)
+    await _show_boiler_houses(callback, session, boiler)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bl:d:"))
+async def boiler_delete_ask(callback: CallbackQuery, session: AsyncSession) -> None:
+    boiler = await _boiler(callback, session)
+    if boiler is None:
+        return
+    count = await registry.boiler_loads_count(session, boiler.id)
+    await callback.message.edit_text(
+        texts.confirm_boiler_delete(boiler, count), reply_markup=kb.boiler_confirm_delete(boiler)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bl:dd:"))
+async def boiler_delete(callback: CallbackQuery, session: AsyncSession) -> None:
+    boiler = await _boiler(callback, session)
+    if boiler is None:
+        return
+    archived = await registry.delete_boiler(session, boiler)
+    await callback.message.edit_text(
+        texts.BOILERS_MENU, reply_markup=kb.boilers_registry(await registry.list_boilers(session))
+    )
+    await callback.answer(texts.BOILER_ARCHIVED if archived else texts.BOILER_DELETED, show_alert=True)
+
+
+# --- houses ------------------------------------------------------------------
+async def _house(callback: CallbackQuery, session: AsyncSession) -> House | None:
+    house = await registry.get_house(session, int(callback.data.split(":")[2]))
+    if house is None:
+        await callback.answer(texts.HOUSE_NOT_FOUND, show_alert=True)
+    return house
+
+
+async def _house_card(session: AsyncSession, house: House) -> tuple[str, object]:
+    count = await registry.house_premises_count(session, house.id)
+    return texts.house_card(house, count), kb.house_card(house)
+
+
+@router.callback_query(F.data == "mg:houses")
+async def houses(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    await state.clear()
+    await callback.message.edit_text(
+        texts.HOUSES_MENU, reply_markup=kb.houses_registry(await registry.list_houses(session))
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("hs:c:"))
+async def house_card(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    await state.clear()
+    house = await _house(callback, session)
+    if house is None:
+        return
+    text, markup = await _house_card(session, house)
+    await callback.message.edit_text(text, reply_markup=markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "hs:add")
+async def house_add(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(HouseInput.new)
+    await callback.message.answer(texts.ASK_HOUSE_NAME)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("hs:n:"))
+async def house_rename(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    house = await _house(callback, session)
+    if house is None:
+        return
+    await state.set_state(HouseInput.rename)
+    await state.update_data(house_id=house.id)
+    await callback.message.answer(texts.ASK_HOUSE_NAME)
+    await callback.answer()
+
+
+@router.message(StateFilter(HouseInput.new, HouseInput.rename), PLAIN_TEXT)
+async def house_name_entered(message: Message, state: FSMContext, session: AsyncSession) -> None:
+    try:
+        if await state.get_state() == HouseInput.new.state:
+            house = await registry.create_house(session, message.text)
+        else:
+            data = await state.get_data()
+            house = await registry.get_house(session, data["house_id"])
+            if house is None:
+                await state.clear()
+                await message.answer(texts.HOUSE_NOT_FOUND)
+                return
+            await registry.rename_house(session, house, message.text)
+    except registry.RegistryError as error:
+        await message.answer(_registry_error(error, texts.HOUSE_DUPLICATE))
+        return
+    await state.clear()
+    text, markup = await _house_card(session, house)
+    await message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("hs:b:"))
+async def house_boiler(callback: CallbackQuery, session: AsyncSession) -> None:
+    house = await _house(callback, session)
+    if house is None:
+        return
+    await callback.message.edit_text(
+        texts.CHOOSE_HOUSE_BOILER.format(house=house.code),
+        reply_markup=kb.house_boiler_choice(house, await registry.list_boilers(session)),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("hs:sb:"))
+async def house_set_boiler(callback: CallbackQuery, session: AsyncSession) -> None:
+    house = await _house(callback, session)
+    if house is None:
+        return
+    boiler_id = int(callback.data.split(":")[3])
+    if boiler_id and await registry.get_boiler(session, boiler_id) is None:
+        await callback.answer(texts.BOILER_NOT_FOUND, show_alert=True)
+        return
+    await registry.set_house_boiler(session, house, boiler_id or None)
+    text, markup = await _house_card(session, house)
+    await callback.message.edit_text(text, reply_markup=markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("hs:d:"))
+async def house_delete_ask(callback: CallbackQuery, session: AsyncSession) -> None:
+    house = await _house(callback, session)
+    if house is None:
+        return
+    count = await registry.house_premises_count(session, house.id)
+    await callback.message.edit_text(
+        texts.confirm_house_delete(house, count), reply_markup=kb.house_confirm_delete(house)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("hs:dd:"))
+async def house_delete(callback: CallbackQuery, session: AsyncSession) -> None:
+    house = await _house(callback, session)
+    if house is None:
+        return
+    await registry.delete_house(session, house)
+    await callback.message.edit_text(
+        texts.HOUSES_MENU, reply_markup=kb.houses_registry(await registry.list_houses(session))
+    )
+    await callback.answer(texts.HOUSE_DELETED, show_alert=True)

@@ -1,0 +1,272 @@
+"""Reply and inline keyboards."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
+
+from . import texts
+from .models import Boiler, House, Load, LoadNorm, Premise, Role, User
+
+ASSIGNABLE_ROLES = (Role.STOKER, Role.ACCOUNTANT, Role.USER, Role.ADMIN)
+
+
+def _inline(rows: list[list[tuple[str, str]]]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=text, callback_data=data) for text, data in row]
+            for row in rows
+        ]
+    )
+
+
+def main_menu(role: str) -> ReplyKeyboardMarkup:
+    rows: list[list[str]] = []
+    if role in (Role.ADMIN.value, Role.STOKER.value):
+        rows.append([texts.BTN_LOAD, texts.BTN_FIX])
+    rows.append([texts.BTN_JOURNAL, texts.BTN_STATS])
+    if role in (Role.ADMIN.value, Role.ACCOUNTANT.value):
+        rows.append([texts.BTN_REPORTS, texts.BTN_PREMISES])
+    if role == Role.ADMIN.value:
+        rows.append([texts.BTN_MANAGE])
+    rows.append([texts.BTN_HELP])
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=t) for t in row] for row in rows],
+        resize_keyboard=True,
+    )
+
+
+def share_phone() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=texts.BTN_SHARE_PHONE, request_contact=True)]],
+        resize_keyboard=True,
+    )
+
+
+# --- loads -------------------------------------------------------------------
+def boilers_for_load(boilers: list[Boiler]) -> InlineKeyboardMarkup:
+    return _inline([[(texts.boiler_label(b), f"ld:b:{b.id}")] for b in boilers])
+
+
+def load_actions(load_id: int) -> InlineKeyboardMarkup:
+    return _inline([[(texts.IB_EDIT, f"ld:e:{load_id}"), (texts.IB_DELETE, f"ld:d:{load_id}")]])
+
+
+def confirm_load(boiler_id: int, kg: Decimal) -> InlineKeyboardMarkup:
+    """Confirmation of a load that is outside the recommended range."""
+    return _inline(
+        [[(texts.IB_LOAD_CONFIRM, f"ld:ok:{boiler_id}:{kg}"), (texts.IB_LOAD_REJECT, "ld:no")]]
+    )
+
+
+def confirm_delete(load_id: int) -> InlineKeyboardMarkup:
+    return _inline(
+        [[(texts.IB_CONFIRM_DELETE, f"ld:dd:{load_id}"), (texts.IB_CANCEL, f"ld:c:{load_id}")]]
+    )
+
+
+def loads_list(loads: list[Load], tz: ZoneInfo) -> InlineKeyboardMarkup:
+    return _inline([[(texts.load_button(load, tz), f"ld:c:{load.id}")] for load in loads])
+
+
+# --- statistics --------------------------------------------------------------
+def stats_periods() -> InlineKeyboardMarkup:
+    return _inline(
+        [
+            [(texts.IB_TODAY, "st:p:today"), (texts.IB_MONTH, "st:p:month")],
+            [(texts.IB_PREV_MONTH, "st:p:prev"), (texts.IB_CUSTOM, "st:p:custom")],
+        ]
+    )
+
+
+def stats_scopes(period_key: str, boilers: list[Boiler]) -> InlineKeyboardMarkup:
+    rows = [[(texts.IB_ALL_BOILERS, f"st:s:{period_key}:all")]]
+    rows += [[(texts.boiler_label(b), f"st:s:{period_key}:{b.id}")] for b in boilers]
+    return _inline(rows)
+
+
+# --- accounting --------------------------------------------------------------
+def reports_menu() -> InlineKeyboardMarkup:
+    return _inline(
+        [
+            [(texts.IB_REPORT_MONTH, "ac:month:0")],
+            [(texts.IB_REPORT_PREV_MONTH, "ac:month:-1")],
+            [(texts.IB_PRICE, "ac:price")],
+            [(texts.IB_JOURNAL, "ac:journal")],
+        ]
+    )
+
+
+# --- administration ----------------------------------------------------------
+def users_list(users: list[User]) -> InlineKeyboardMarkup:
+    rows = [[(texts.user_line(u), f"us:card:{u.id}")] for u in users]
+    rows.append([(texts.IB_ADD_USER, "us:add")])
+    rows.append([(texts.IB_MANAGE, "mg:menu")])
+    return _inline(rows)
+
+
+def roles_for_contact() -> InlineKeyboardMarkup:
+    rows = [[(texts.ROLE_LABELS[r.value].capitalize(), f"us:new:{r.value}")] for r in ASSIGNABLE_ROLES]
+    rows.append([(texts.IB_CANCEL, "us:new:cancel")])
+    return _inline(rows)
+
+
+def user_card(user: User, locked: bool) -> InlineKeyboardMarkup:
+    rows: list[list[tuple[str, str]]] = []
+    if not locked:
+        rows += [
+            [(texts.ROLE_LABELS[r.value].capitalize(), f"us:role:{user.id}:{r.value}")]
+            for r in ASSIGNABLE_ROLES
+            if r.value != user.role or not user.is_active
+        ]
+        if user.is_active:
+            rows.append([(texts.IB_DEACTIVATE, f"us:off:{user.id}")])
+    rows.append([(texts.IB_BACK, "us:list")])
+    return _inline(rows)
+
+
+# --- premises ----------------------------------------------------------------
+PREMISES_PAGE_SIZE = 20
+
+
+def premises_houses(houses: list[House]) -> InlineKeyboardMarkup:
+    return _inline(
+        [
+            [(texts.house_label(h.code), f"pr:h:{h.id}:0") for h in houses],
+            [(texts.IB_EXPORT, "pr:export")],
+        ]
+    )
+
+
+def premises_list(house: House, units: list[Premise], page: int, pages: int) -> InlineKeyboardMarkup:
+    rows = [[(texts.premise_button(p), f"pr:c:{p.id}")] for p in units]
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append((texts.IB_PREV, f"pr:h:{house.id}:{page - 1}"))
+        if page < pages - 1:
+            nav.append((texts.IB_NEXT, f"pr:h:{house.id}:{page + 1}"))
+        rows.append(nav)
+    rows.append([(texts.IB_ADD_PREMISE, f"pr:add:{house.id}")])
+    rows.append([(texts.IB_HOUSE_TOTAL, f"pr:ht:{house.id}"), (texts.IB_HOUSES, "pr:houses")])
+    return _inline(rows)
+
+
+def premise_kind() -> InlineKeyboardMarkup:
+    return _inline(
+        [[(texts.IB_RESIDENTIAL, "pr:new:1"), (texts.IB_NON_RESIDENTIAL, "pr:new:0")]]
+    )
+
+
+def premise_card(premise: Premise) -> InlineKeyboardMarkup:
+    toggle = texts.IB_MAKE_NON_RESIDENTIAL if premise.is_residential else texts.IB_MAKE_RESIDENTIAL
+    return _inline(
+        [
+            [(texts.IB_RENAME, f"pr:n:{premise.id}"), (texts.IB_AREA, f"pr:a:{premise.id}")],
+            [(toggle, f"pr:t:{premise.id}")],
+            [(texts.IB_DELETE, f"pr:d:{premise.id}")],
+            [(texts.IB_BACK, f"pr:h:{premise.house_id}:0")],
+        ]
+    )
+
+
+def premise_confirm_delete(premise: Premise) -> InlineKeyboardMarkup:
+    return _inline(
+        [[(texts.IB_CONFIRM_DELETE, f"pr:dd:{premise.id}"), (texts.IB_CANCEL, f"pr:c:{premise.id}")]]
+    )
+
+
+# --- load norms --------------------------------------------------------------
+def norms_boilers(boilers: list[Boiler]) -> InlineKeyboardMarkup:
+    rows = [[(texts.boiler_label(b), f"nm:b:{b.id}")] for b in boilers]
+    rows.append([(texts.IB_MANAGE, "mg:menu")])
+    return _inline(rows)
+
+
+def norms_table(boiler: Boiler, norms: list[LoadNorm]) -> InlineKeyboardMarkup:
+    rows = [[(texts.norm_button(n), f"nm:del:{n.id}")] for n in norms]
+    rows.append([(texts.IB_ADD_NORM, f"nm:add:{boiler.id}")])
+    rows.append([(texts.IB_BOILERS, "nm:list")])
+    return _inline(rows)
+
+
+# --- management --------------------------------------------------------------
+def manage_menu() -> InlineKeyboardMarkup:
+    return _inline(
+        [
+            [(texts.IB_M_BOILERS, "mg:boilers"), (texts.IB_M_HOUSES, "mg:houses")],
+            [(texts.IB_M_NORMS, "nm:list")],
+            [(texts.IB_M_USERS, "us:list")],
+        ]
+    )
+
+
+def boilers_registry(boilers: list[Boiler]) -> InlineKeyboardMarkup:
+    rows = [[(texts.boiler_label(b), f"bl:c:{b.id}")] for b in boilers]
+    rows.append([(texts.IB_ADD_BOILER, "bl:add")])
+    rows.append([(texts.IB_MANAGE, "mg:menu")])
+    return _inline(rows)
+
+
+def boiler_card(boiler: Boiler) -> InlineKeyboardMarkup:
+    return _inline(
+        [
+            [(texts.IB_RENAME, f"bl:n:{boiler.id}"), (texts.IB_BOILER_HOUSES, f"bl:h:{boiler.id}")],
+            [(texts.IB_BOILER_NORMS, f"nm:b:{boiler.id}")],
+            [(texts.IB_DELETE, f"bl:d:{boiler.id}")],
+            [(texts.IB_BACK, "mg:boilers")],
+        ]
+    )
+
+
+def boiler_houses(boiler: Boiler, houses: list[House]) -> InlineKeyboardMarkup:
+    rows = [[(texts.boiler_house_button(h, boiler), f"bl:t:{boiler.id}:{h.id}")] for h in houses]
+    rows.append([(texts.IB_BACK, f"bl:c:{boiler.id}")])
+    return _inline(rows)
+
+
+def boiler_confirm_delete(boiler: Boiler) -> InlineKeyboardMarkup:
+    return _inline(
+        [[(texts.IB_CONFIRM_DELETE, f"bl:dd:{boiler.id}"), (texts.IB_CANCEL, f"bl:c:{boiler.id}")]]
+    )
+
+
+def houses_registry(houses: list[House]) -> InlineKeyboardMarkup:
+    rows = [[(texts.house_title(h), f"hs:c:{h.id}")] for h in houses]
+    rows.append([(texts.IB_ADD_HOUSE, "hs:add")])
+    rows.append([(texts.IB_MANAGE, "mg:menu")])
+    return _inline(rows)
+
+
+def house_card(house: House) -> InlineKeyboardMarkup:
+    return _inline(
+        [
+            [(texts.IB_RENAME, f"hs:n:{house.id}"), (texts.IB_HOUSE_BOILER, f"hs:b:{house.id}")],
+            [(texts.IB_HOUSE_PREMISES, f"pr:h:{house.id}:0")],
+            [(texts.IB_DELETE, f"hs:d:{house.id}")],
+            [(texts.IB_BACK, "mg:houses")],
+        ]
+    )
+
+
+def house_boiler_choice(house: House, boilers: list[Boiler]) -> InlineKeyboardMarkup:
+    rows = [
+        [(("✅ " if house.boiler_id == b.id else "") + texts.boiler_label(b), f"hs:sb:{house.id}:{b.id}")]
+        for b in boilers
+    ]
+    rows.append([(("✅ " if house.boiler_id is None else "") + texts.IB_NO_BOILER, f"hs:sb:{house.id}:0")])
+    rows.append([(texts.IB_BACK, f"hs:c:{house.id}")])
+    return _inline(rows)
+
+
+def house_confirm_delete(house: House) -> InlineKeyboardMarkup:
+    return _inline(
+        [[(texts.IB_CONFIRM_DELETE, f"hs:dd:{house.id}"), (texts.IB_CANCEL, f"hs:c:{house.id}")]]
+    )

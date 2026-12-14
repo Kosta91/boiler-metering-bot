@@ -1,0 +1,61 @@
+"""Entry point: python -m bot"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import BotCommand
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from . import texts
+from .config import Settings, load_settings
+from .db import init_db, make_engine, upgrade_data
+from .handlers import build_router
+from .middlewares import AuthMiddleware, DbSessionMiddleware
+from .weather import WeatherClient
+
+
+def build_dispatcher(
+    settings: Settings,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    weather: WeatherClient,
+) -> Dispatcher:
+    dispatcher = Dispatcher(storage=MemoryStorage())
+    dispatcher["settings"] = settings
+    dispatcher["weather"] = weather
+    dispatcher.update.outer_middleware(DbSessionMiddleware(sessionmaker))
+    dispatcher.update.outer_middleware(AuthMiddleware(settings.admins))
+    dispatcher.include_router(build_router())
+    return dispatcher
+
+
+async def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    settings = load_settings()
+    engine, sessionmaker = make_engine(settings.database_url)
+    await init_db(engine)
+    async with sessionmaker() as session:
+        await upgrade_data(session)
+
+    bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dispatcher = build_dispatcher(
+        settings, sessionmaker, WeatherClient(settings.weather_lat, settings.weather_lon)
+    )
+    await bot.set_my_commands(
+        [BotCommand(command=name, description=text) for name, text in texts.BOT_COMMANDS.items()]
+    )
+    try:
+        await dispatcher.start_polling(bot)
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

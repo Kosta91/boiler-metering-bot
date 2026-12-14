@@ -1,0 +1,149 @@
+# boiler-metering-bot
+
+Telegram bot that tracks solid-fuel briquette consumption in the boiler rooms of
+a housing association. Boilers and houses are not hard-coded: an administrator
+creates them in the bot, so a fresh deployment is set up entirely from the UI.
+
+Stack: Python 3.12, aiogram 3, PostgreSQL 16, SQLAlchemy 2 (asyncpg),
+Docker Compose. Outdoor temperature comes from the keyless
+[Open-Meteo](https://open-meteo.com/) API (Kyiv by default).
+
+## Quick start
+
+```bash
+cp .env.example .env      # fill in BOT_TOKEN, ADMINS, POSTGRES_PASSWORD
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+`ADMINS` is a `;`-separated list of Telegram user ids. An admin can find the
+id by sending `/id` to the bot.
+
+The schema is created on start-up. The database starts empty: open the bot as
+an admin and use "Management" to add boilers, houses, load norms and users.
+
+## Roles
+
+| Role | Can do |
+|------|--------|
+| admin | everything below + the "Management" menu: boilers, houses, recommended load table, users and roles |
+| accountant | monthly consumption report (with fuel cost), briquette price, edit journal, premises (add / list / edit), everything a user can |
+| stoker | enter loads, correct/delete own loads, everything a user can |
+| user | today's load journal as a plain message; statistics per boiler or total, for today / month / custom period |
+
+Reports for the accountant are Excel workbooks (`.xlsx`, also opens in Google
+Sheets) accompanied by a short text summary. Quick views (today's journal,
+statistics) are plain messages.
+
+Admins are taken from `ADMINS` and cannot be demoted from inside the bot.
+Other users are added by an admin: share the person's contact with the bot
+and pick a role. A contact without a Telegram id is registered by phone number
+and is bound when that person opens the bot and shares their own number.
+
+## Management (admin)
+
+All admin-only functions live under one main-menu button:
+
+- **Boilers** — add, rename, delete, choose the houses a boiler heats, open
+  its load norms. The boiler name is what a stoker types in a load message.
+  Deleting a boiler that already has loads only archives it: it disappears
+  from menus and input, past reports keep its data, and adding a boiler with
+  the same name brings it back.
+- **Houses** — add, rename, delete (together with its premises), choose the
+  boiler, open its premises.
+- **Load norms** and **Users** — see below.
+
+Names of boilers and houses are up to 8 letters/digits without spaces and are
+compared case-insensitively, Latin and Cyrillic letters alike (`2a` = `2А`).
+
+## Entering loads
+
+A stoker sends `boiler-kg`, for example `2a-40`, `4-30`, `4b-25`. The boiler
+name is case-insensitive and may be typed in Latin or Cyrillic; the decimal
+separator may be `.` or `,`. A name that is not in the boiler registry is an
+error listing the existing boilers. A single load above `MAX_LOAD_KG` (100 by default) is
+rejected. Each record stores the weight, the timestamp and the outdoor
+temperature.
+
+Every correction or deletion is written to the `load_edits` journal; deleted
+loads are soft-deleted and excluded from all reports.
+
+### Recommended load table
+
+An admin maintains, per boiler, rows "outdoor temperature range → recommended
+kg range" ("Management" → "Load norms"). A row is entered as
+`t_from t_to kg_min kg_max`, e.g. `-10 -5 30 40`; `*` is an open bound. The
+range is half-open: `t_from <= t < t_to`.
+
+When a stoker enters a weight outside the row matching the current
+temperature, the bot asks whether the value is correct and stores it only
+after confirmation. With an empty table (the default), no temperature data or
+no matching row, nothing is checked.
+
+## Premises
+
+Each house has a list of premises with a name, an area and a "residential"
+flag. Admins and accountants manage them in the "Premises" menu: list per
+house, add, rename, change area, toggle the flag, delete, and optionally set
+an explicit total area of the house.
+
+Bulk load from an Excel workbook (`.xlsx`, first sheet; from Google Sheets use
+File → Download → Microsoft Excel) with the columns house, name, area,
+residential. `residential` is optional (yes/no, default yes); the header row
+is optional. A row whose name is `*` sets the explicit total area of the
+house. The "Download the list as Excel" button in the "Premises" menu exports
+the current list in exactly this format, so it doubles as a template: download,
+edit, send back. CSV with the same columns is accepted too (see
+`data/premises.example.csv`).
+
+A "wide" sheet is accepted as well: house titles ("Дом 2а", "Дом 2б", ...) in
+the first row, each over a pair of columns "premise, area". There a numeric
+premise becomes an apartment ("кв. N") and a name starting with "НП" is stored
+as non-residential. A premise without an area (or the reverse) is an error.
+
+Either send the file to the bot, or import it from the host:
+
+```bash
+cp my-premises.xlsx data/premises.xlsx
+docker compose run --rm bot python -m bot.import_areas data/premises.xlsx
+```
+
+The import is an upsert by (house, name): premises missing from the file are
+left untouched. Houses are never created by an import: a row for a house that
+is not in the registry rejects the whole file.
+
+## Monthly report
+
+Text summary plus an Excel workbook with two sheets:
+
+- summary: per boiler — kg and fuel cost;
+- by day: a grid in the customer's layout — one row per 6-hour slot (00:00,
+  06:00, 12:00, 18:00) of every day, one coloured column per boiler, a blank
+  row between days and a totals row with live `SUM` formulas. A load is put
+  into the slot its local time falls into (10:15 → 06:00); several loads of
+  one boiler in a slot are summed. The current month is rendered up to today.
+
+## Fuel cost
+
+The monthly report shows `kg / 1000 * price_per_ton` per boiler, using the
+latest price entered by the accountant. Splitting the cost between premises
+(debts) is deliberately not part of the bot.
+
+## Tests
+
+```bash
+docker compose -f docker-compose.test.yml run --rm tests
+docker compose -f docker-compose.test.yml down -v
+```
+
+The suite runs unit tests and end-to-end flows through the real dispatcher
+against a throwaway PostgreSQL with a fake Telegram transport.
+
+## Project layout
+
+```
+bot/            application code (handlers, services, models)
+bot/texts.py    all user-facing strings (the only localized module)
+data/           premises tables for the CLI import (CSV is git-ignored except the example)
+tests/          unit and flow tests
+```

@@ -1,0 +1,320 @@
+"""Pure unit tests: no database, no network."""
+
+import io
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+from openpyxl import Workbook, load_workbook
+
+from bot import periods, reports, texts
+from bot.config import load_settings, parse_admins
+from bot.models import LoadNorm
+from bot.parsing import ParseError, normalize_code, parse_kg, parse_load
+from bot.services import norms, premises
+from bot.services.billing import fuel_cost
+
+MAX = Decimal("100")
+KYIV = ZoneInfo("Europe/Kyiv")
+
+
+@pytest.mark.parametrize(
+    ("text", "boiler", "kg"),
+    [
+        ("2а-40", "2А", "40"),  # Cyrillic letter
+        ("2А-40", "2А", "40"),  # Cyrillic capital letter
+        ("2a-40", "2А", "40"),  # Latin letter
+        ("2A-40", "2А", "40"),  # Latin capital letter
+        ("2 а-40", "2А", "40"),  # space inside the name
+        ("4Б-25 КГ", "4Б", "25"),  # capital letter and capital unit
+        ("4Б - 35,5", "4Б", "35.5"),
+        ("4-30", "4", "30"),
+        ("4б-25кг", "4Б", "25"),
+        ("4B – 25 kg", "4Б", "25"),  # en dash
+        ("  4 30 ", "4", "30"),
+        ("2а:90", "2А", "90"),
+        ("4=100", "4", "100"),
+        # Whether a boiler with this name exists is decided by the registry
+        ("2б-40", "2Б", "40"),
+        ("9-40", "9", "40"),
+        ("котёл1-40", "КОТЁЛ1", "40"),
+    ],
+)
+def test_parse_load_ok(text, boiler, kg):
+    parsed = parse_load(text, MAX)
+    assert parsed.boiler_code == boiler
+    assert parsed.kg == Decimal(kg)
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("hello", ParseError.FORMAT),
+        ("240", ParseError.FORMAT),
+        ("25 кг", ParseError.FORMAT),
+        ("2а-", ParseError.FORMAT),
+        ("2а-abc", ParseError.FORMAT),
+        ("2а-40-50", ParseError.FORMAT),
+        ("w1-40", ParseError.BOILER),  # letters outside the supported alphabets
+        ("кочегарка123-40", ParseError.BOILER),  # name is too long
+        ("4-0", ParseError.AMOUNT),
+        ("4-101", ParseError.TOO_MUCH),
+        ("4-100,1", ParseError.TOO_MUCH),
+        ("2а-400", ParseError.TOO_MUCH),
+    ],
+)
+def test_parse_load_errors(text, reason):
+    with pytest.raises(ParseError) as info:
+        parse_load(text, MAX)
+    assert info.value.reason == reason
+
+
+def test_parse_kg_and_names():
+    assert parse_kg(" 40,5 кг", MAX) == Decimal("40.5")
+    with pytest.raises(ParseError):
+        parse_kg("-5", MAX)
+    with pytest.raises(ParseError):
+        parse_kg("nan", MAX)
+    # One canonical form regardless of case, alphabet and spaces
+    assert {normalize_code(v) for v in ("2a", "2A", "2а", "2А", " 2 а ")} == {"2А"}
+    assert normalize_code("4b") == normalize_code("4Б") == "4Б"
+    assert normalize_code("12") == "12"
+    for bad in ("", " ", "2a-b", "2/3", "x" * 9, "w1", "дом 12 корпус"):
+        assert normalize_code(bad) is None
+
+
+def test_admins_and_settings():
+    assert parse_admins("1; 2;;3") == frozenset({1, 2, 3})
+    with pytest.raises(ValueError):
+        parse_admins("1;abc")
+    settings = load_settings(
+        {"BOT_TOKEN": "t", "ADMINS": "7", "POSTGRES_PASSWORD": "p", "POSTGRES_HOST": "h"}
+    )
+    assert settings.admins == frozenset({7})
+    assert settings.max_load_kg == Decimal("100")
+    assert settings.database_url == "postgresql+asyncpg://boiler:p@h:5432/boiler"
+    with pytest.raises(RuntimeError):
+        load_settings({})
+
+
+def test_periods():
+    now = datetime(2026, 12, 14, 9, 30, tzinfo=KYIV)
+    today = periods.today(KYIV, now)
+    assert today.first_day == today.last_day == date(2026, 12, 14)
+    current = periods.month(KYIV, 0, now)
+    assert (current.first_day, current.last_day) == (date(2026, 12, 1), date(2026, 12, 31))
+    previous = periods.month(KYIV, -1, datetime(2027, 1, 5, tzinfo=KYIV))
+    assert (previous.first_day, previous.last_day) == (date(2026, 12, 1), date(2026, 12, 31))
+
+    custom = periods.parse_period("01.12.2026-14.12.2026", KYIV, now)
+    assert (custom.first_day, custom.last_day) == (date(2026, 12, 1), date(2026, 12, 14))
+    short = periods.parse_period("1.12 – 5.12", KYIV, now)
+    assert (short.first_day, short.last_day) == (date(2026, 12, 1), date(2026, 12, 5))
+    single = periods.parse_period("03.12.26", KYIV, now)
+    assert single.is_single_day and single.first_day == date(2026, 12, 3)
+    for bad in ("", "soon", "14.12.2026-01.12.2026", "32.12.2026", "1.12-2.12-3.12", "1.12 x"):
+        with pytest.raises(ValueError):
+            periods.parse_period(bad, KYIV, now)
+
+
+def test_fuel_cost():
+    assert fuel_cost(Decimal("1200"), Decimal("10000")) == Decimal("12000.00")
+    assert fuel_cost(Decimal("35.5"), Decimal("9999.99")) == Decimal("355.00")
+
+
+def test_premises_csv():
+    text = (
+        "\ufeffдом;название;площадь;жилое\n"
+        "2а;кв. 1;45,6\n2б;кв. 12;60;да\n2Б;Магазин;80,5;нет\n4;office;10;0\n4;*;1500.5\n\n"
+    )
+    rows = premises.parse_csv(text)
+    assert [(r.house_code, r.name, r.area, r.is_residential) for r in rows] == [
+        ("2А", "кв. 1", Decimal("45.60"), True),
+        ("2Б", "кв. 12", Decimal("60.00"), True),
+        ("2Б", "Магазин", Decimal("80.50"), False),
+        ("4", "office", Decimal("10.00"), False),
+        ("4", "*", Decimal("1500.50"), True),
+    ]
+    assert premises.parse_csv("4B,7,33.3")[0].house_code == "4Б"
+    # Row numbers are kept for errors reported when the table is applied
+    assert [r.line for r in rows] == [2, 3, 4, 5, 6]
+    with pytest.raises(premises.TableFormatError) as info:
+        premises.parse_csv("2a;1;45\n2/3;1;45")
+    assert info.value.line == 2
+    for bad in ("2a;1;zero", "house;name;area\n", "2a;1;45;maybe", "2a;;45", "2a;" + "x" * 65 + ";45"):
+        with pytest.raises(premises.TableFormatError):
+            premises.parse_csv(bad)
+
+
+def test_premise_validation_and_order():
+    assert premises.clean_name("  кв.   12 ") == "кв. 12"
+    assert premises.parse_area(" 1 045,678 ") == Decimal("1045.68")
+    for bad in ("", "-1", "0", "abc", "nan", "0.001"):
+        with pytest.raises(premises.PremiseError):
+            premises.parse_area(bad)
+    with pytest.raises(premises.PremiseError):
+        premises.clean_name("   ")
+    units = [
+        SimpleNamespace(name="кв. 10", is_residential=True),
+        SimpleNamespace(name="Магазин", is_residential=False),
+        SimpleNamespace(name="кв. 2", is_residential=True),
+    ]
+    assert [u.name for u in sorted(units, key=premises.sort_key)] == ["кв. 2", "кв. 10", "Магазин"]
+
+
+def test_norm_rows():
+    assert norms.parse_row("-10 -5 30 40") == (Decimal("-10.0"), Decimal("-5.0"), Decimal("30.0"), Decimal("40.0"))
+    assert norms.parse_row("* −15; 50,5 60") == (None, Decimal("-15.0"), Decimal("50.5"), Decimal("60.0"))
+    assert norms.parse_row("5 * 10 10")[1] is None
+    for bad, reason in (
+        ("", norms.NormError.FORMAT),
+        ("1 2 3", norms.NormError.FORMAT),
+        ("a b c d", norms.NormError.FORMAT),
+        ("nan 2 3 4", norms.NormError.FORMAT),
+        ("5 5 10 20", norms.NormError.RANGE),
+        ("-5 -10 10 20", norms.NormError.RANGE),
+        ("-10 -5 40 30", norms.NormError.RANGE),
+    ):
+        with pytest.raises(norms.NormError) as info:
+            norms.parse_row(bad)
+        assert info.value.reason == reason
+
+    norm = LoadNorm(temp_from=Decimal("-10"), temp_to=Decimal("-5"), kg_min=Decimal("30"), kg_max=Decimal("40"))
+    assert norms.matches(norm, Decimal("-10")) and norms.matches(norm, Decimal("-5.1"))
+    assert not norms.matches(norm, Decimal("-5")) and not norms.matches(norm, Decimal("-10.1"))
+    assert norms.within(norm, Decimal("30")) and norms.within(norm, Decimal("40"))
+    assert not norms.within(norm, Decimal("40.5")) and not norms.within(norm, Decimal("29.9"))
+    open_low = LoadNorm(temp_from=None, temp_to=Decimal("-15"), kg_min=Decimal("50"), kg_max=Decimal("60"))
+    assert norms.matches(open_low, Decimal("-30")) and not norms.matches(open_low, Decimal("-15"))
+
+
+def test_premises_xlsx():
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["Дом", "Название", "Площадь, м²", "Жилое"])
+    sheet.append(["2А", 12, 45.6, "да"])  # numeric premise name and area cells
+    sheet.append(["2б", "Магазин", "80,5", "нет"])
+    sheet.append([4, "офис", 10, False])  # numeric house, boolean flag
+    sheet.append([None, None, None, None])
+    sheet.append(["4Б", "*", 1250, None])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    data = buffer.getvalue()
+
+    assert premises.is_xlsx(data) and not premises.is_xlsx(b"2a;1;45")
+    rows = premises.parse_xlsx(data)
+    assert [(r.house_code, r.name, r.area, r.is_residential) for r in rows] == [
+        ("2А", "12", Decimal("45.60"), True),
+        ("2Б", "Магазин", Decimal("80.50"), False),
+        ("4", "офис", Decimal("10.00"), False),
+        ("4Б", "*", Decimal("1250.00"), True),
+    ]
+    with pytest.raises(premises.TableFormatError):
+        premises.parse_xlsx(b"PK\x03\x04 definitely not a workbook")
+
+
+def test_norm_range_is_shown_in_whole_degrees():
+    def shown(temp_from, temp_to):
+        norm = LoadNorm(
+            temp_from=None if temp_from is None else Decimal(temp_from),
+            temp_to=None if temp_to is None else Decimal(temp_to),
+            kg_min=Decimal(1),
+            kg_max=Decimal(1),
+        )
+        return texts.norm_range(norm)
+
+    assert shown(None, "-9.5") == "−10°C и ниже"
+    assert shown("-9.5", "-4.5") == "−9…−5°C"
+    assert shown("-4.5", "5") == "−4…+4°C"
+    assert shown("5", None) == "+5°C и выше"
+    assert shown("-0.5", "0.5") == "0…0°C"
+    assert shown(None, None) == "при любой температуре"
+
+
+def test_month_workbook_grid():
+    boilers = [
+        SimpleNamespace(id=1, code="2А", houses=[SimpleNamespace(code="2А"), SimpleNamespace(code="2Б")]),
+        SimpleNamespace(id=2, code="4", houses=[SimpleNamespace(code="4")]),
+        SimpleNamespace(id=3, code="4Б", houses=[SimpleNamespace(code="4Б")]),
+    ]
+
+    def load(boiler_id, day, hour, minute, kg):
+        moment = datetime(2026, 12, day, hour, minute, tzinfo=KYIV)
+        return SimpleNamespace(boiler_id=boiler_id, kg=Decimal(kg), loaded_at=moment.astimezone(timezone.utc))
+
+    loads = [
+        load(1, 13, 12, 0, "40"), load(2, 13, 12, 5, "60"), load(3, 13, 17, 59, "60"),
+        load(1, 14, 10, 15, "50"),             # 10:15 falls into the 06:00 slot
+        load(1, 14, 23, 59, "30.5"), load(1, 14, 18, 0, "20"),  # same slot is summed
+        load(2, 15, 0, 0, "10"),               # midnight belongs to the new day
+    ]
+    totals = [SimpleNamespace(boiler=b, kg=Decimal(0)) for b in boilers]
+    period = periods.month(KYIV, 0, datetime(2026, 12, 15, 9, 0, tzinfo=KYIV))
+    data = reports.month_workbook(period, totals, loads, None, KYIV, date(2026, 12, 15))
+    sheet = load_workbook(io.BytesIO(data))[texts.XLSX_DAILY_SHEET]
+
+    assert [c.value for c in sheet[1]] == [None, "Котел 2а", "Котел 4", "Котел 4б", "ВСЕГО"]
+    assert [c.fill.fgColor.rgb for c in sheet[1][1:4]] == ["00D9D2E9", "00CFE2F3", "00F4CCCC"]
+    # 15 days x (4 slots + blank line), minus the trailing blank line
+    assert sheet.max_row == 3 + 15 * 5 - 1
+    assert [c.value for c in sheet[2]] == [
+        "ВСЕГО", "=SUM(B4:B77)", "=SUM(C4:C77)", "=SUM(D4:D77)", "=SUM(B2:D2)"
+    ]
+    assert all(c.value is None for c in sheet[3])
+
+    grid = {row[0].value: [c.value for c in row[1:4]] for row in sheet.iter_rows(min_row=4) if row[0].value}
+    assert len(grid) == 60
+    assert list(grid)[:5] == [datetime(2026, 12, 1, h) for h in (0, 6, 12, 18)] + [datetime(2026, 12, 2, 0)]
+    assert sheet["A4"].number_format == r"d\.m\.yyyy\ hh:mm:ss"
+    assert all(c.value is None for c in sheet[8])  # blank line between days
+    filled = {moment: values for moment, values in grid.items() if any(v is not None for v in values)}
+    assert filled == {
+        datetime(2026, 12, 13, 12): [40, 60, 60],
+        datetime(2026, 12, 14, 6): [50, None, None],
+        datetime(2026, 12, 14, 18): [50.5, None, None],
+        datetime(2026, 12, 15, 0): [None, 10, None],
+    }
+    # A finished month is rendered in full
+    november = periods.month(KYIV, -1, datetime(2026, 12, 15, 9, 0, tzinfo=KYIV))
+    full = load_workbook(io.BytesIO(reports.month_workbook(november, totals, [], None, KYIV, date(2026, 12, 15))))
+    assert full[texts.XLSX_DAILY_SHEET].max_row == 3 + 30 * 5 - 1
+
+
+def test_premises_wide_layout():
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["Дом 2а", None, "Дом 2б", None, "Дом 4", None, "дом 4Б", None])
+    sheet.append(["Квартира", "Площадь"] * 4)
+    sheet.append([1, "40,5", 1, "30,5", 1, "33,3", 1, 33.3])
+    sheet.append([2, "50,2", 2, 35, "НП-1", "70,4", "нп-1", "120,6"])
+    sheet.append(["НП-1", "150,9", None, None, None, None, "*", 400])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    rows = premises.parse_xlsx(buffer.getvalue())
+    assert [(r.house_code, r.name, r.area, r.is_residential) for r in rows] == [
+        ("2А", "кв. 1", Decimal("40.50"), True),
+        ("2А", "кв. 2", Decimal("50.20"), True),
+        ("2А", "НП-1", Decimal("150.90"), False),
+        ("2Б", "кв. 1", Decimal("30.50"), True),
+        ("2Б", "кв. 2", Decimal("35.00"), True),
+        ("4", "кв. 1", Decimal("33.30"), True),
+        ("4", "НП-1", Decimal("70.40"), False),
+        ("4Б", "кв. 1", Decimal("33.30"), True),
+        ("4Б", "нп-1", Decimal("120.60"), False),
+        ("4Б", "*", Decimal("400.00"), True),
+    ]
+    # The same layout as CSV
+    assert len(premises.parse_csv("Дом 2а;;Дом 4;\nКвартира;Площадь;Квартира;Площадь\n1;40,5;1;33,3\n")) == 2
+
+    for bad, line in (
+        ("Дом 2а;;Дом 4;\n1;40,5;70,4;\n", 2),   # a premise without an area
+        ("Дом 2а;\n1;40,5\n1;50\n", 3),           # duplicate premise
+        ("Дом 2а;\n1;abc\n", 2),                   # bad area
+        ("Дом 2/3;\n1;10\n", 1),                   # bad house name
+        ("Дом 2а;\nКвартира;Площадь\n", 1),        # no data
+    ):
+        with pytest.raises(premises.TableFormatError) as info:
+            premises.parse_csv(bad)
+        assert info.value.line == line, bad
