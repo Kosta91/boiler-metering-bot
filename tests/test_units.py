@@ -393,3 +393,56 @@ def test_stock_message_layout():
     used_up = stock.summarize([(Decimal("11300"), Decimal("1"))], Decimal("1000"))
     assert texts.stock_summary(used_up) == "Запасы брикетов: 0т"
     assert texts.stock_summary(stock.summarize([], Decimal(0))) == texts.STOCK_EMPTY
+
+
+async def test_health_check(tmp_path):
+    import asyncio
+    import os
+    import time
+
+    from bot import health
+
+    beat = tmp_path / "beat"
+    now = time.time()
+    # No beat yet, a starting bot, garbage in the file: unhealthy, nothing to kill
+    assert health.check(beat, now) == (False, None)
+    health.write_beat(beat, health.STARTING)
+    assert health.check(beat, now) == (False, None)
+    beat.write_text("garbage")
+    assert health.check(beat, now) == (False, None)
+    # A fresh ready beat is healthy; once stale, the process that wrote it is to be killed
+    health.write_beat(beat, health.READY)
+    assert health.check(beat, now) == (True, None)
+    assert health.check(beat, now + health.STALE_AFTER + 5) == (False, os.getpid())
+    health.write_beat(beat, health.STARTING)
+    assert health.check(beat, now + health.STALE_AFTER + 5) == (False, os.getpid())
+
+    # The heartbeat task beats only while the probe succeeds
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, _):
+            return None
+
+    class FakeBot:
+        fail = False
+
+        async def get_me(self):
+            if self.fail:
+                raise RuntimeError("no network")
+
+    bot = FakeBot()
+    beat.unlink()
+    task = asyncio.create_task(health.heartbeat(bot, Session, beat, interval=0.01))
+    await asyncio.sleep(0.05)
+    assert health.check(beat, time.time()) == (True, None)
+    bot.fail = True
+    await asyncio.sleep(0.05)
+    beat.unlink()
+    await asyncio.sleep(0.05)
+    assert not beat.exists()
+    task.cancel()

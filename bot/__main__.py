@@ -12,7 +12,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from . import texts
+from . import health, texts
 from .config import Settings, load_settings
 from .db import init_db, make_engine, upgrade_data
 from .handlers import build_router
@@ -44,6 +44,8 @@ async def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
+    # From here on a hang is noticed by the container health check
+    health.write_beat(health.HEARTBEAT_FILE, health.STARTING)
     settings = load_settings()
     engine, sessionmaker = make_engine(settings.database_url)
     await init_db(engine)
@@ -57,9 +59,11 @@ async def main() -> None:
     await bot.set_my_commands(
         [BotCommand(command=name, description=text) for name, text in texts.BOT_COMMANDS.items()]
     )
+    beats = asyncio.create_task(health.heartbeat(bot, sessionmaker))
     try:
         await dispatcher.start_polling(bot)
     finally:
+        beats.cancel()
         await engine.dispose()
 
 

@@ -53,21 +53,19 @@ after="$(git rev-parse --short HEAD)"
 
 docker compose up -d --build
 
-# The update counts as done only if the bot stays up: a container that fails
-# on start-up keeps flipping to "restarting", so it must be seen running on
-# several checks in a row. (An unchanged image is not restarted at all, hence
-# no reliance on fresh log lines.)
+# The update counts as done only when the bot reports healthy, i.e. it has
+# started and reached both the database and Telegram (see bot/health.py). A
+# container that fails on start-up never gets there.
 hide_token() { sed -E 's/[0-9]{8,}:[A-Za-z0-9_-]{30,}/<token>/g'; }
+bot_health() {
+    local id
+    id="$(docker compose ps -q bot 2>/dev/null)"
+    [ -n "$id" ] && docker inspect --format '{{.State.Health.Status}}' "$id" 2>/dev/null
+}
 started=""
-in_a_row=0
-for _ in 1 2 3 4 5 6 7 8; do
+for _ in $(seq 1 30); do
     sleep 4
-    if docker compose ps --status running --services | grep -qx bot; then
-        in_a_row=$((in_a_row + 1))
-    else
-        in_a_row=0
-    fi
-    if [ "$in_a_row" -ge 4 ]; then
+    if [ "$(bot_health || true)" = healthy ]; then
         started=yes
         break
     fi

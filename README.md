@@ -193,8 +193,20 @@ On the server the project folder is a git checkout with its own `.env`:
 The script refuses to run with local changes, dumps the database to
 `~/backups` (the 14 newest dumps are kept; `BACKUP_DIR`, `BACKUP_KEEP`
 override), does `git pull --ff-only`, rebuilds and restarts the stack and
-prints the bot's last log lines. Schema upgrades are applied by the bot on
+waits until the bot reports healthy. Schema upgrades are applied by the bot on
 start-up.
+
+### Health check and restarts
+
+Both containers have `restart: unless-stopped`, so a crashed process is
+started again. The bot also has a health check: while it runs, it probes the
+database and the Telegram API every 30 seconds and rewrites a heartbeat file
+after each success (`bot/health.py`). The container is healthy while a recent
+"ready" beat exists. If there has been no beat for 3 minutes (the bot hangs,
+or has lost the database or Telegram for that long), the check kills the bot
+process, the container exits and Docker starts it again — Docker alone never
+restarts a container just for being unhealthy. `docker compose ps` shows the
+state.
 
 ## Tests
 
