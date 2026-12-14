@@ -598,21 +598,29 @@ def confirm_stock_cancel(entry: StockDelivery, tz: ZoneInfo) -> str:
 
 # --- accounting --------------------------------------------------------------
 REPORTS_MENU = "Отчёты и расчёты:"
-def month_report(period: Period, totals: list, costs: dict | None) -> str:
-    """Consumption per boiler and its cost by stock prices (earliest deliveries first)."""
-    lines = [stats_summary(period, totals)]
+def month_report(period: Period, totals: list, costs) -> str:
+    """Monthly report: what was burnt at which price, the cost and its split by boiler.
+
+    costs is None while no stock delivery has been entered.
+    """
+    lines = [f"📑 <b>Отчёт за {fmt_period(period)}</b>", ""]
     if costs is None:
-        lines += ["", "Стоимость не рассчитана: запасы не внесены («" + BTN_STOCK + "»)."]
-        return "\n".join(lines)
-    total = sum((c.cost for c in costs.values()), Decimal(0))
-    unpriced = sum((c.unpriced_kg for c in costs.values()), Decimal(0))
-    lines += ["", f"Стоимость израсходованного топлива: <b>{fmt_money(total)}</b>"]
+        lines += ["Стоимость не рассчитана: запасы не внесены («" + BTN_STOCK + "»).", ""]
+    else:
+        lines.append("Израсходовано:")
+        lines += [
+            f"{_compact_tonnes(kg / Decimal(1000))} - {_compact_price(price)}"
+            for price, kg in costs.by_price
+        ]
+        if costs.unpriced_kg > 0:
+            lines.append(f"{_compact_tonnes(costs.unpriced_kg / Decimal(1000))} - без цены")
+        lines += ["", f"Стоимость: <b>{fmt_price(costs.total)}</b>", ""]
     for item in totals:
-        boiler_cost = costs.get(item.boiler.id)
-        if boiler_cost is not None and boiler_cost.cost > 0:
-            lines.append(f"{boiler_label(item.boiler)}: {fmt_money(boiler_cost.cost)}")
-    if unpriced > 0:
-        lines += ["", f"Без цены (не покрыто поставками): {fmt_kg(unpriced)}"]
+        line = f"{boiler_label(item.boiler)}: {fmt_kg(item.kg)}"
+        if costs is not None and item.kg > 0:
+            line += f" — {fmt_price(costs.by_boiler.get(item.boiler.id, Decimal(0)))}"
+        lines.append(line)
+    lines += ["", f"Итого: {fmt_kg(sum((t.kg for t in totals), Decimal(0)))}"]
     return "\n".join(lines)
 
 
@@ -642,7 +650,10 @@ PREMISES_EXPORT_CAPTION = (
     "и отправить боту обратно."
 )
 XLSX_PERIOD = "Период"
-XLSX_SUMMARY_HEADER = ["Котёл", "Расход, кг", "Стоимость, грн", "Без цены, кг"]
+XLSX_SUMMARY_HEADER = ["Котёл", "Расход, кг", "Стоимость, грн"]
+XLSX_PRICES_HEADER = ["Цена тонны, грн", "Израсходовано, т", "Сумма, грн"]
+XLSX_UNPRICED = "без цены"
+XLSX_TOTAL = "Итого"
 XLSX_GRAND_TOTAL = "ВСЕГО"
 MONTH_FILE = "rashod_{first}_{last}.xlsx"
 

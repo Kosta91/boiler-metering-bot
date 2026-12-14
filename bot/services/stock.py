@@ -93,18 +93,20 @@ def fifo(
 
 def price_loads(
     batches: list[tuple[Decimal, Decimal]], loads_kg: list[Decimal]
-) -> list[tuple[Decimal, Decimal]]:
-    """Cost of each load when loads, in chronological order, consume batches FIFO.
+) -> list[tuple[list[tuple[Decimal, Decimal]], Decimal]]:
+    """Which batches each load is taken from when loads consume them FIFO.
 
-    Returns (cost, unpriced_kg) per load. A load may straddle two batches and
-    is then priced partly by each. unpriced_kg is the part burnt beyond every
-    delivery entered so far: it has no price until the next delivery arrives.
+    Loads are given in chronological order. For each one the result holds its
+    parts as (price per tonne, kg) — a load may straddle two batches — and the
+    kilograms left without a price: the part burnt beyond every delivery
+    entered so far, which gets a price when the next delivery arrives.
     """
     result = []
     index = 0
     left = batches[0][1] * KG_PER_TONNE if batches else Decimal(0)
     for kg in loads_kg:
-        need, cost = kg, Decimal(0)
+        need = kg
+        parts: list[tuple[Decimal, Decimal]] = []
         while need > 0 and index < len(batches):
             if left <= 0:
                 index += 1
@@ -112,20 +114,44 @@ def price_loads(
                     left = batches[index][1] * KG_PER_TONNE
                 continue
             used = min(need, left)
-            cost += used / KG_PER_TONNE * batches[index][0]
+            parts.append((batches[index][0], used))
             need -= used
             left -= used
-        result.append((cost, need))
+        result.append((parts, need))
     return result
 
 
+def share_out(total: Decimal, weights: dict[int, Decimal]) -> dict[int, Decimal]:
+    """Split an amount in proportion to the weights, to the cent, without losing any.
+
+    The rounding remainder goes to the largest share.
+    """
+    whole = sum(weights.values(), Decimal(0))
+    if whole <= 0:
+        return dict.fromkeys(weights, Decimal(0))
+    shares = {
+        key: (total * weight / whole).quantize(_CENT, ROUND_HALF_UP)
+        for key, weight in weights.items()
+    }
+    largest = max(shares, key=lambda key: (weights[key], -key))
+    shares[largest] += total - sum(shares.values(), Decimal(0))
+    return shares
+
+
 @dataclass(frozen=True)
-class BoilerCost:
-    # Cost of the fuel burnt in the period, by the prices of the batches it came from
-    cost: Decimal
-    # Kilograms that could not be priced (burnt before the stock was tracked or
-    # beyond everything delivered)
+class PeriodCost:
+    """What the fuel burnt in a period cost, by the stock deliveries it came from."""
+
+    # (price per tonne, kg burnt at that price), in the order the batches were used
+    by_price: list[tuple[Decimal, Decimal]]
+    # Kilograms no delivery covers (burnt before the stock was tracked or
+    # beyond everything delivered): no price
     unpriced_kg: Decimal
+    total: Decimal
+    # Boiler id -> its share of the total. All boilers draw from one store, so
+    # the cost is spread by kilograms burnt: every boiler pays the same
+    # average price, whichever batch its loads happened to fall on.
+    by_boiler: dict[int, Decimal]
 
 
 def summarize(batches: list[tuple[Decimal, Decimal]], consumed_kg: Decimal) -> StockSummary:
@@ -199,10 +225,8 @@ async def cancel_delivery(session: AsyncSession, delivery: StockDelivery, user_i
     await session.refresh(delivery)
 
 
-async def period_costs(
-    session: AsyncSession, start: datetime, end: datetime
-) -> dict[int, BoilerCost] | None:
-    """FIFO cost of the loads made in [start, end), per boiler id.
+async def period_costs(session: AsyncSession, start: datetime, end: datetime) -> PeriodCost | None:
+    """FIFO cost of the loads made in [start, end).
 
     Returns None while no delivery has been entered (nothing to price with).
     Every load since the first delivery is walked in chronological order, so a
@@ -230,20 +254,28 @@ async def period_costs(
         [(d.price_per_ton, d.tonnes) for d in deliveries], [load.kg for load in queue]
     )
 
-    cost: dict[int, Decimal] = {}
-    unpriced: dict[int, Decimal] = {}
-    for load, (load_cost, load_unpriced) in zip(queue, priced):
-        if load.loaded_at >= start:
-            cost[load.boiler_id] = cost.get(load.boiler_id, Decimal(0)) + load_cost
-            unpriced[load.boiler_id] = unpriced.get(load.boiler_id, Decimal(0)) + load_unpriced
+    by_price: dict[Decimal, Decimal] = {}  # insertion order = order of use
+    unpriced = Decimal(0)
+    burnt: dict[int, Decimal] = {}
+    for load, (parts, load_unpriced) in zip(queue, priced):
+        if load.loaded_at < start:
+            continue
+        for price, kg in parts:
+            by_price[price] = by_price.get(price, Decimal(0)) + kg
+        unpriced += load_unpriced
+        burnt[load.boiler_id] = burnt.get(load.boiler_id, Decimal(0)) + load.kg
     # Loads of the period made before the stock started to be tracked
     for load in loads:
         if start <= load.loaded_at < tracked_from:
-            unpriced[load.boiler_id] = unpriced.get(load.boiler_id, Decimal(0)) + load.kg
-    return {
-        boiler_id: BoilerCost(
-            cost=cost.get(boiler_id, Decimal(0)).quantize(_CENT, ROUND_HALF_UP),
-            unpriced_kg=unpriced.get(boiler_id, Decimal(0)),
-        )
-        for boiler_id in set(cost) | set(unpriced)
-    }
+            unpriced += load.kg
+            burnt[load.boiler_id] = burnt.get(load.boiler_id, Decimal(0)) + load.kg
+
+    total = sum(
+        (kg / KG_PER_TONNE * price for price, kg in by_price.items()), Decimal(0)
+    ).quantize(_CENT, ROUND_HALF_UP)
+    return PeriodCost(
+        by_price=list(by_price.items()),
+        unpriced_kg=unpriced,
+        total=total,
+        by_boiler=share_out(total, burnt),
+    )

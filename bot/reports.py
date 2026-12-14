@@ -26,6 +26,17 @@ def _header(sheet, row: int, titles: list[str]) -> None:
         sheet.column_dimensions[get_column_letter(col)].width = max(14, len(title) + 2)
 
 
+def _append_header(sheet, titles: list[str]) -> None:
+    """Append a bold header row below whatever the sheet already has."""
+    sheet.append(titles)
+    row = sheet.max_row
+    for col, title in enumerate(titles, start=1):
+        sheet.cell(row=row, column=col).font = _BOLD
+        letter = get_column_letter(col)
+        width = sheet.column_dimensions[letter].width or 0
+        sheet.column_dimensions[letter].width = max(width, 14, len(title) + 2)
+
+
 def _dump(book: Workbook) -> bytes:
     buffer = io.BytesIO()
     book.save(buffer)
@@ -97,7 +108,7 @@ def month_workbook(
     period: Period,
     totals: list[BoilerTotal],
     loads: list[Load],
-    costs: dict | None,
+    costs,
     tz: ZoneInfo,
     last_day: date,
 ) -> bytes:
@@ -107,16 +118,27 @@ def month_workbook(
     summary.title = texts.XLSX_SUMMARY_SHEET
     summary.append([texts.XLSX_PERIOD, texts.fmt_period(period)])
     summary.append([])
-    _header(summary, 3, texts.XLSX_SUMMARY_HEADER)
+
+    # Top block: how much was burnt at which price (None = no stock entered yet)
+    if costs is not None:
+        _append_header(summary, texts.XLSX_PRICES_HEADER)
+        for price, kg in costs.by_price:
+            tonnes = kg / Decimal(1000)
+            summary.append([float(price), float(tonnes), round(float(tonnes * price), 2)])
+        if costs.unpriced_kg > 0:
+            summary.append([texts.XLSX_UNPRICED, float(costs.unpriced_kg / Decimal(1000)), None])
+        summary.append([texts.XLSX_TOTAL, None, float(costs.total)])
+        summary.append([])
+
+    # Boilers: kilograms and the share of the cost (spread by kilograms burnt)
+    _append_header(summary, texts.XLSX_SUMMARY_HEADER)
     for total in totals:
-        # costs is None while no stock delivery has been entered
-        cost = costs.get(total.boiler.id) if costs is not None else None
+        share = costs.by_boiler.get(total.boiler.id, Decimal(0)) if costs is not None else None
         summary.append(
             [
                 texts.house_label(total.boiler.code),
                 float(total.kg),
-                float(cost.cost) if cost is not None else (0 if costs is not None else None),
-                float(cost.unpriced_kg) if cost is not None and cost.unpriced_kg else None,
+                float(share) if share is not None else None,
             ]
         )
 

@@ -429,31 +429,58 @@ async def test_accounting(client, sessionmaker):
         await client.text(ACCOUNTANT, tonnes)
         await client.text(ACCOUNTANT, price)
 
-    def summary_rows(calls):
+    def workbook(calls):
         document = next(c for c in calls if type(c).__name__ == "SendDocument")
         book = load_workbook(io.BytesIO(document.document.data))
-        return book, [r for r in book[texts.XLSX_SUMMARY_SHEET].iter_rows(min_row=4, values_only=True)]
+        rows = [r for r in book[texts.XLSX_SUMMARY_SHEET].iter_rows(min_row=3, values_only=True)]
+        return book, [r for r in rows if any(v is not None for v in r)]
+
+    def body(calls):
+        """The report text without its title line."""
+        return texts_of(calls).split("\n\n", 1)[1].split("\n\n\n")[0].strip()
 
     # Burnt before the stock is tracked: counted, but there is nothing to price it with
     await client.text(STOKER, "2a-100")
     calls = await client.click(ACCOUNTANT, "ac:month:0")
-    assert "Стоимость не рассчитана" in texts_of(calls)
-    assert summary_rows(calls)[1] == [("2А", 100, None, None), ("4", 0, None, None), ("4Б", 0, None, None)]
+    assert texts_of(calls).startswith("📑 <b>Отчёт за 01.")
+    assert "Стоимость не рассчитана" in texts_of(calls) and "Котёл 2А: 100 кг\n" in texts_of(calls)
+    assert workbook(calls)[1] == [
+        ("Котёл", "Расход, кг", "Стоимость, грн"), ("2А", 100, None), ("4", 0, None), ("4Б", 0, None),
+    ]
 
     # Two deliveries at different prices; loads are taken from the earliest one first
     await add_delivery("0.15", "9000")
     await add_delivery("0.5", "10000")
-    await client.text(STOKER, "2a-100")   # 100 kg at 9 000                    =   900
-    await client.text(STOKER, "4-100")    # 50 kg at 9 000 + 50 kg at 10 000   =   950
-    await client.text(STOKER, "2a-100")   # 100 kg at 10 000                   = 1 000
+    await client.text(STOKER, "2a-100")   # 100 kg at 9 000
+    await client.text(STOKER, "4-100")    # 50 kg at 9 000 + 50 kg at 10 000
+    await client.text(STOKER, "2a-100")   # 100 kg at 10 000
 
+    # On top: how many tonnes went at which price; then the cost, shared by kilograms
+    # burnt (300 : 100), not by which boiler happened to hit the cheaper batch
     calls = await client.click(ACCOUNTANT, "ac:month:0")
-    report = texts_of(calls)
-    assert "Стоимость израсходованного топлива: <b>2 850.00 грн</b>" in report
-    assert "Котёл 2А: 1 900.00 грн" in report and "Котёл 4: 950.00 грн" in report
-    assert "Без цены (не покрыто поставками): 100 кг" in report  # the load made before tracking
-    book, rows = summary_rows(calls)
-    assert rows == [("2А", 300, 1900, 100), ("4", 100, 950, None), ("4Б", 0, 0, None)]
+    assert body(calls) == (
+        "Израсходовано:\n"
+        "0.15т - 9000грн\n"
+        "0.15т - 10000грн\n"
+        "0.1т - без цены\n\n"
+        "Стоимость: <b>2 850 грн</b>\n\n"
+        "Котёл 2А: 300 кг — 2 137.50 грн\n"
+        "Котёл 4: 100 кг — 712.50 грн\n"
+        "Котёл 4Б: 0 кг\n\n"
+        "Итого: 400 кг"
+    )
+    book, rows = workbook(calls)
+    assert rows == [
+        ("Цена тонны, грн", "Израсходовано, т", "Сумма, грн"),
+        (9000, 0.15, 1350),
+        (10000, 0.15, 1500),
+        ("без цены", 0.1, None),
+        ("Итого", None, 2850),
+        ("Котёл", "Расход, кг", "Стоимость, грн"),
+        ("2А", 300, 2137.5),
+        ("4", 100, 712.5),
+        ("4Б", 0, 0),
+    ]
     grid = book[texts.XLSX_DAILY_SHEET]
     assert [c.value for c in grid[1]] == [None, "Котел 2а", "Котел 4", "Котел 4б", "ВСЕГО"]
     filled = [
@@ -463,26 +490,30 @@ async def test_accounting(client, sessionmaker):
     ]
     assert filled == [[300, 100, None]]  # all loads of this test fall into one slot
 
-    # Correcting a load re-prices everything after it: 2A's first tracked load becomes 150 kg,
-    # which uses up the whole 9 000 batch
+    # Correcting a load shifts the queue: the first tracked load becomes 50 kg
     first_tracked = (await _all(sessionmaker, Load))[1]
     await client.click(ADMIN_ID, f"ld:e:{first_tracked.id}")
     await client.text(ADMIN_ID, "50")
-    report = texts_of(await client.click(ACCOUNTANT, "ac:month:0"))
-    # 50 at 9 000 = 450; then 100 at 9 000 = 900; then 100 at 10 000 = 1 000
-    assert "Котёл 2А: 1 450.00 грн" in report and "Котёл 4: 900.00 грн" in report
+    report = body(await client.click(ACCOUNTANT, "ac:month:0"))
+    # 250 priced kg: 150 at 9 000 (the whole first delivery) and 100 at 10 000
+    assert "0.15т - 9000грн\n0.1т - 10000грн\n0.1т - без цены" in report
+    assert "Стоимость: <b>2 350 грн</b>" in report
+    assert "Котёл 2А: 250 кг — 1 678.57 грн\nКотёл 4: 100 кг — 671.43 грн" in report
 
     # Burning beyond the stock has no price until the next delivery arrives
     for _ in range(4):
-        await client.text(STOKER, "4б-100")   # 400 kg at 10 000, stock is now empty
+        await client.text(STOKER, "4б-100")   # 400 kg at 10 000, the stock is now empty
     await client.text(STOKER, "4б-100")       # nothing left for this one
-    report = texts_of(await client.click(ACCOUNTANT, "ac:month:0"))
-    assert "Котёл 4Б: 4 000.00 грн" in report
-    assert "Без цены (не покрыто поставками): 200 кг" in report
+    report = body(await client.click(ACCOUNTANT, "ac:month:0"))
+    assert "0.15т - 9000грн\n0.5т - 10000грн\n0.2т - без цены" in report
+    assert "Стоимость: <b>6 350 грн</b>" in report
     await add_delivery("1", "11000")
-    report = texts_of(await client.click(ACCOUNTANT, "ac:month:0"))
-    assert "Котёл 4Б: 5 100.00 грн" in report  # the overrun is priced by the new delivery
-    assert "Без цены (не покрыто поставками): 100 кг" in report
+    report = body(await client.click(ACCOUNTANT, "ac:month:0"))
+    # ... then the overrun is priced by the new delivery
+    assert "0.15т - 9000грн\n0.5т - 10000грн\n0.1т - 11000грн\n0.1т - без цены" in report
+    assert "Стоимость: <b>7 450 грн</b>" in report
+    shares = [Decimal(part.split("— ")[1].replace(" грн", "").replace(" ", "")) for part in report.split("\n") if "—" in part]
+    assert sum(shares) == Decimal("7450") and len(shares) == 3  # nothing is lost in rounding
     # ... and the stock view agrees: 1 t minus those 100 kg
     assert "Запасы брикетов:\n0.9т - 11000грн" in texts_of(await client.text(STOKER, texts.BTN_STOCK))
 

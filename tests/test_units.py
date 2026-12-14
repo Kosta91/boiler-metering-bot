@@ -350,22 +350,39 @@ def test_stock_fifo_and_average():
 
 
 def test_loads_are_priced_by_the_earliest_deliveries():
-    batches = [(Decimal("9000"), Decimal("0.1")), (Decimal("10000"), Decimal("0.2"))]
+    nine, ten = Decimal("9000"), Decimal("10000")
+    batches = [(nine, Decimal("0.1")), (ten, Decimal("0.2"))]
     loads = [Decimal(kg) for kg in ("60", "60", "100", "80", "50")]
     priced = stock.price_loads(batches, loads)
     assert priced == [
-        (Decimal("540"), 0),                    # 60 kg of the 9 000 batch
-        (Decimal("360") + Decimal("200"), 0),   # last 40 kg at 9 000, then 20 kg at 10 000
-        (Decimal("1000"), 0),
-        (Decimal("800"), 0),                    # exactly empties the second batch
-        (Decimal("0"), Decimal("50")),          # nothing left: no price yet
+        ([(nine, 60)], 0),
+        ([(nine, 40), (ten, 20)], 0),   # the last 40 kg of the first batch, then the second
+        ([(ten, 100)], 0),
+        ([(ten, 80)], 0),               # exactly empties the second batch
+        ([], Decimal("50")),            # nothing left: no price yet
     ]
-    # The whole stock is valued once, no kilogram is priced twice
-    assert sum(cost for cost, _ in priced) == Decimal("0.1") * 9000 + Decimal("0.2") * 10000
+    # Every kilogram of the stock is used exactly once
+    used = {}
+    for parts, _ in priced:
+        for price, kg in parts:
+            used[price] = used.get(price, 0) + kg
+    assert used == {nine: 100, ten: 200}
     # A later delivery prices what was burnt beyond the stock
-    assert stock.price_loads(batches + [(Decimal("11000"), Decimal("1"))], loads)[-1] == (Decimal("550"), 0)
-    assert stock.price_loads([], [Decimal("40")]) == [(Decimal("0"), Decimal("40"))]
+    eleven = Decimal("11000")
+    assert stock.price_loads(batches + [(eleven, Decimal("1"))], loads)[-1] == ([(eleven, 50)], 0)
+    assert stock.price_loads([], [Decimal("40")]) == [([], Decimal("40"))]
     assert stock.price_loads(batches, []) == []
+
+
+def test_cost_is_shared_by_kilograms_to_the_cent():
+    shares = stock.share_out(Decimal("100.00"), {1: Decimal(1), 2: Decimal(1), 3: Decimal(1)})
+    assert sum(shares.values()) == Decimal("100.00")
+    assert sorted(shares.values()) == [Decimal("33.33"), Decimal("33.33"), Decimal("33.34")]
+    assert stock.share_out(Decimal("2850"), {1: Decimal(300), 2: Decimal(100), 3: Decimal(0)}) == {
+        1: Decimal("2137.50"), 2: Decimal("712.50"), 3: Decimal("0.00")
+    }
+    assert stock.share_out(Decimal("10"), {}) == {}
+    assert stock.share_out(Decimal("10"), {1: Decimal(0)}) == {1: Decimal(0)}
 
 
 def test_stock_message_layout():

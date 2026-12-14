@@ -160,7 +160,8 @@ stock.
 
 Text summary plus an Excel workbook with two sheets:
 
-- summary: per boiler — kg, fuel cost and kg without a price;
+- summary: tonnes burnt at each price with the total cost, then per boiler —
+  kg and its share of the cost;
 - by day: a grid in the customer's layout — one row per 6-hour slot (00:00,
   06:00, 12:00, 18:00) of every day, one coloured column per boiler, a blank
   row between days and a totals row with live `SUM` formulas. A load is put
@@ -170,12 +171,16 @@ Text summary plus an Excel workbook with two sheets:
 ## Fuel cost
 
 The monthly report prices the fuel by the stock deliveries it was taken from:
-loads, in chronological order, consume deliveries first-in-first-out, so each
-load costs what its delivery cost (a load may straddle two deliveries). Loads
-that no delivery covers — made before the stock was tracked, or beyond
-everything delivered — are listed as "without a price" until a delivery
-arrives. Splitting the cost between premises (debts) is deliberately not part
-of the bot.
+loads, in chronological order, consume deliveries first-in-first-out (a load
+may straddle two deliveries). The report starts with how many tonnes were
+burnt at which price; loads that no delivery covers — made before the stock
+was tracked, or beyond everything delivered — are listed "without a price"
+until a delivery arrives.
+
+All boilers draw from one store, so the total cost is shared between them in
+proportion to the kilograms burnt: every boiler pays the same average price,
+whichever delivery its loads happened to fall on. Splitting the cost between
+premises (debts) is deliberately not part of the bot.
 
 ## Updating a server deployment
 
