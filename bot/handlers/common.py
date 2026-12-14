@@ -68,7 +68,11 @@ async def own_contact(message: Message, session: AsyncSession, user: User | None
     bound = None
     if phone:
         bound = await users.bind_by_phone(
-            session, tg_id=message.from_user.id, phone=phone, full_name=message.from_user.full_name
+            session,
+            tg_id=message.from_user.id,
+            phone=phone,
+            full_name=message.from_user.full_name,
+            username=message.from_user.username,
         )
     if bound is None:
         await message.answer(texts.PHONE_NOT_FOUND.format(tg_id=message.from_user.id))

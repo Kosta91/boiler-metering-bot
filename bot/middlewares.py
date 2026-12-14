@@ -47,10 +47,14 @@ class AuthMiddleware(BaseMiddleware):
         if tg_user is not None and not tg_user.is_bot:
             session: AsyncSession = data["session"]
             if tg_user.id in self._admins:
-                user = await users.ensure_admin(session, tg_user.id, tg_user.full_name)
+                user = await users.ensure_admin(
+                    session, tg_user.id, tg_user.full_name, tg_user.username
+                )
             else:
                 user = await users.get_by_tg_id(session, tg_user.id)
                 if user is not None and not user.is_active:
                     user = None
+                if user is not None:
+                    await users.sync_profile(session, user, tg_user.full_name, tg_user.username)
         data["user"] = user
         return await handler(event, data)

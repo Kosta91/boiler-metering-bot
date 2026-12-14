@@ -155,6 +155,20 @@ def user_name(user: User) -> str:
 
 
 # --- common ------------------------------------------------------------------
+def user_link(user: User) -> str:
+    """The name as a link that opens the person's Telegram profile.
+
+    A public @username gives the most reliable link; otherwise the account id
+    is used (Telegram shows it as plain text if the person forbids such links).
+    """
+    name = user_name(user)
+    if user.username:
+        return f'<a href="https://t.me/{escape(user.username)}">{name}</a>'
+    if user.tg_id:
+        return f'<a href="tg://user?id={user.tg_id}">{name}</a>'
+    return name
+
+
 def welcome(user: User) -> str:
     return (
         f"Здравствуйте, {user_name(user)}!\n"
@@ -337,7 +351,7 @@ def load_card(load: Load, tz: ZoneInfo) -> str:
         f"Запись №{load.id}\n{boiler_label(load.boiler)}: <b>{fmt_kg(load.kg)}</b>\n"
         f"Время: {fmt_dt(load.loaded_at, tz)}\n"
         f"Температура: {fmt_temp(load.temp_c)}\n"
-        f"Внёс: {user_name(load.user)}"
+        f"Внёс: {user_link(load.user)}"
     )
 
 
@@ -442,7 +456,7 @@ def day_journal(boilers: list[Boiler], loads: list[Load], tz: ZoneInfo) -> str:
         lines = [f"Котел {house_label(boiler.code).lower()}:"]
         for load in own:
             stamp = load.loaded_at.astimezone(tz).strftime("%H:%M")
-            lines.append(f"{stamp} - {fmt_num(load.kg)}кг ({user_name(load.user)})")
+            lines.append(f"{stamp} - {fmt_num(load.kg)}кг ({user_link(load.user)})")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks) or JOURNAL_DAY_EMPTY
 
@@ -493,7 +507,7 @@ def journal(edits: list[LoadEdit], tz: ZoneInfo) -> str:
         else:
             change = f"{fmt_kg(edit.old_kg)} → {fmt_kg(edit.new_kg)}"
         lines.append(
-            f"{fmt_dt(edit.created_at, tz)} · {user_name(edit.editor)}\n"
+            f"{fmt_dt(edit.created_at, tz)} · {user_link(edit.editor)}\n"
             f"   запись №{edit.load_id} ({boiler_short(edit.load.boiler)}, "
             f"{fmt_dt(edit.load.loaded_at, tz)}): {change}"
         )
@@ -613,12 +627,13 @@ def ask_role(name: str, phone: str | None, has_tg: bool) -> str:
         text += f", +{phone}"
     if not has_tg:
         text += "\n<i>Telegram ID неизвестен — пользователь получит доступ после того, как отправит боту свой номер.</i>"
+    text += "\n<i>В боте будет имя из профиля Telegram этого человека, а не из ваших контактов.</i>"
     return text + "\nВыберите роль:"
 
 
 def user_card(user: User, is_env_admin: bool) -> str:
     lines = [
-        f"<b>{user_name(user)}</b>",
+        f"<b>{user_link(user)}</b>",
         f"Роль: {ROLE_LABELS[user.role]}",
         f"Телефон: {'+' + user.phone if user.phone else '—'}",
         f"Telegram ID: {user.tg_id or 'ещё не привязан'}",

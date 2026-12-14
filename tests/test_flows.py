@@ -176,10 +176,11 @@ async def test_stoker_loads_and_corrections(client, sessionmaker):
     for uid in (VIEWER, STOKER, ADMIN_ID):
         calls = await client.text(uid, texts.BTN_JOURNAL)
         assert [type(c).__name__ for c in calls] == ["SendMessage"]
+        stoker, admin = (f'<a href="tg://user?id={uid}">User{uid}</a>' for uid in (STOKER, ADMIN_ID))
         assert re.sub(r"\d\d:\d\d", "HH:MM", texts_of(calls)) == (
-            "Котел 2а:\nHH:MM - 45кг (U2001)\nHH:MM - 35.5кг (U2001)\n\n"
-            "Котел 4:\nHH:MM - 10кг (User1000)\n\n"
-            "Котел 4б:\nHH:MM - 100кг (U2001)\nHH:MM - 25кг (U2001)"
+            f"Котел 2а:\nHH:MM - 45кг ({stoker})\nHH:MM - 35.5кг ({stoker})\n\n"
+            f"Котел 4:\nHH:MM - 10кг ({admin})\n\n"
+            f"Котел 4б:\nHH:MM - 100кг ({stoker})\nHH:MM - 25кг ({stoker})"
         )
 
     journal = texts_of(await client.click(ADMIN_ID, "ac:journal"))
@@ -613,3 +614,59 @@ async def test_upgrade_of_names_stored_by_early_versions(sessionmaker):
         await upgrade_data(session)  # idempotent
     assert [b.code for b in await _all(sessionmaker, Boiler)] == ["2А", "4", "4Б"]
     assert [h.code for h in await _all(sessionmaker, House)] == ["2А", "2Б", "4", "4Б"]
+
+
+async def test_names_come_from_telegram_profiles(client, sessionmaker):
+    async def name_of(uid):
+        return next(u.full_name for u in await _all(sessionmaker, User) if u.tg_id == uid)
+
+    # The person has not opened the bot yet: the contact name is a placeholder
+    await client.contact(ADMIN_ID, "+380501111111", STOKER, name="Вася котельная")
+    assert "Вася котельная" in texts_of(await client.click(ADMIN_ID, "us:new:stoker"))
+    assert await name_of(STOKER) == "Вася котельная"
+    # ... until their first message, then their own Telegram name is used
+    client.names[STOKER] = "Василий"
+    await client.text(STOKER, "2а-40")
+    assert await name_of(STOKER) == "Василий"
+    assert '(<a href="tg://user?id=2001">Василий</a>)' in texts_of(await client.text(STOKER, texts.BTN_JOURNAL))
+    # A changed profile name is picked up on the next message
+    client.names[STOKER] = "Василий Петренко"
+    assert ">Василий Петренко</a>)" in texts_of(await client.text(STOKER, texts.BTN_JOURNAL))
+    # With a public @username the link points to it; removing it falls back to the id
+    client.usernames[STOKER] = "vasyl_p"
+    assert '(<a href="https://t.me/vasyl_p">Василий Петренко</a>)' in texts_of(
+        await client.text(STOKER, texts.BTN_JOURNAL)
+    )
+    load = (await _all(sessionmaker, Load))[0]
+    assert 'Внёс: <a href="https://t.me/vasyl_p">' in texts_of(await client.click(STOKER, f"ld:c:{load.id}"))
+    del client.usernames[STOKER]
+    assert '(<a href="tg://user?id=2001">' in texts_of(await client.text(STOKER, texts.BTN_JOURNAL))
+    # Re-sharing the contact (e.g. to change the role) does not bring the contact name back
+    await client.contact(ADMIN_ID, "+380501111111", STOKER, name="Вася котельная")
+    assert "Василий Петренко" in texts_of(await client.click(ADMIN_ID, "us:new:stoker"))
+    assert await name_of(STOKER) == "Василий Петренко"
+
+    # A person who already opened the bot gets the profile name at once
+    client.transport.profiles[ACCOUNTANT] = "Олена"
+    client.transport.profile_usernames[ACCOUNTANT] = "olena_buh"
+    await client.contact(ADMIN_ID, "+380502222222", ACCOUNTANT, name="Бухгалтер ОСББ")
+    assert "Олена" in texts_of(await client.click(ADMIN_ID, "us:new:accountant"))
+    assert await name_of(ACCOUNTANT) == "Олена"
+    accountant = next(u for u in await _all(sessionmaker, User) if u.tg_id == ACCOUNTANT)
+    card = texts_of(await client.click(ADMIN_ID, f"us:card:{accountant.id}"))
+    assert '<a href="https://t.me/olena_buh">Олена</a>' in card
+
+    # Added by phone only: bound later with the profile name
+    await client.contact(ADMIN_ID, "+380503333333", None, name="Сосед")
+    await client.click(ADMIN_ID, "us:new:user")
+    pending = next(u for u in await _all(sessionmaker, User) if u.phone == "380503333333")
+    # Nobody to link to yet: plain text
+    assert "<b>Сосед</b>" in texts_of(await client.click(ADMIN_ID, f"us:card:{pending.id}"))
+    client.names[VIEWER] = "Ігор"
+    await client.contact(VIEWER, "380503333333", VIEWER)
+    assert await name_of(VIEWER) == "Ігор"
+
+    # Admins from the environment follow their profile too; long names are cut
+    client.names[ADMIN_ID] = "Я" * 200
+    await client.text(ADMIN_ID, "/start")
+    assert await name_of(ADMIN_ID) == "Я" * 128

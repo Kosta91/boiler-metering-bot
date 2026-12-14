@@ -32,7 +32,29 @@ async def list_users(session: AsyncSession) -> list[User]:
     return list((await session.scalars(stmt)).all())
 
 
-async def ensure_admin(session: AsyncSession, tg_id: int, full_name: str) -> User:
+MAX_NAME_LENGTH = 128
+
+
+async def sync_profile(
+    session: AsyncSession, user: User, telegram_name: str | None, username: str | None
+) -> None:
+    """Keep the stored name and @username equal to the person's Telegram profile."""
+    name = (telegram_name or "").strip()[:MAX_NAME_LENGTH]
+    username = (username or "").lstrip("@")[:64] or None
+    changed = False
+    if name and user.full_name != name:
+        user.full_name = name
+        changed = True
+    if user.username != username:
+        user.username = username
+        changed = True
+    if changed:
+        await session.commit()
+
+
+async def ensure_admin(
+    session: AsyncSession, tg_id: int, full_name: str, username: str | None = None
+) -> User:
     """Make sure an administrator listed in the environment exists and is active."""
     user = await get_by_tg_id(session, tg_id)
     if user is None:
@@ -43,6 +65,7 @@ async def ensure_admin(session: AsyncSession, tg_id: int, full_name: str) -> Use
         user.role = Role.ADMIN.value
         user.is_active = True
         await session.commit()
+    await sync_profile(session, user, full_name, username)
     return user
 
 
@@ -54,7 +77,12 @@ async def upsert(
     full_name: str,
     role: Role,
 ) -> User:
-    """Create a user or update the one matching the Telegram id / phone number."""
+    """Create a user or update the one matching the Telegram id / phone number.
+
+    full_name comes from the shared contact, i.e. from the administrator's
+    address book. It is only a placeholder for a user who has no name yet: the
+    real name is the person's own Telegram profile name (see sync_profile).
+    """
     user = None
     if tg_id is not None:
         user = await get_by_tg_id(session, tg_id)
@@ -70,7 +98,7 @@ async def upsert(
         # Never steal a phone number that already belongs to another row
         if phone and (by_phone is None or by_phone.id == user.id):
             user.phone = phone
-        if full_name:
+        if full_name and not user.full_name:
             user.full_name = full_name
     user.role = role.value
     user.is_active = True
@@ -79,16 +107,15 @@ async def upsert(
 
 
 async def bind_by_phone(
-    session: AsyncSession, *, tg_id: int, phone: str, full_name: str
+    session: AsyncSession, *, tg_id: int, phone: str, full_name: str, username: str | None = None
 ) -> User | None:
     """Attach a Telegram id to a user that was pre-registered by phone number."""
     user = await get_by_phone(session, phone)
     if user is None or not user.is_active or user.tg_id not in (None, tg_id):
         return None
     user.tg_id = tg_id
-    if not user.full_name:
-        user.full_name = full_name
     await session.commit()
+    await sync_profile(session, user, full_name, username)
     return user
 
 

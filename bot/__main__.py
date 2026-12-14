@@ -20,6 +20,11 @@ from .middlewares import AuthMiddleware, DbSessionMiddleware
 from .weather import WeatherClient
 
 
+def bot_defaults() -> DefaultBotProperties:
+    """HTML formatting; no link previews (messages contain links to profiles)."""
+    return DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True)
+
+
 def build_dispatcher(
     settings: Settings,
     sessionmaker: async_sessionmaker[AsyncSession],
@@ -44,7 +49,7 @@ async def main() -> None:
     async with sessionmaker() as session:
         await upgrade_data(session)
 
-    bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot = Bot(settings.bot_token, default=bot_defaults())
     dispatcher = build_dispatcher(
         settings, sessionmaker, WeatherClient(settings.weather_lat, settings.weather_lon)
     )

@@ -9,13 +9,12 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from aiogram import Bot
-from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
-from aiogram.enums import ParseMode
-from aiogram.methods import GetFile, TelegramMethod
-from aiogram.types import Chat, File, Message, Update
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import GetChat, GetFile, TelegramMethod
+from aiogram.types import Chat, ChatFullInfo, File, Message, Update
 
-from bot.__main__ import build_dispatcher
+from bot.__main__ import bot_defaults, build_dispatcher
 from bot.config import load_settings
 from bot.db import make_engine
 from bot.models import Base
@@ -32,6 +31,9 @@ class FakeSession(BaseSession):
         super().__init__()
         self.calls: list[TelegramMethod] = []
         self.file_content = b""
+        # Telegram id -> profile name of people the bot may look up (getChat)
+        self.profiles: dict[int, str] = {}
+        self.profile_usernames: dict[int, str] = {}
 
     async def close(self) -> None:
         pass
@@ -45,6 +47,15 @@ class FakeSession(BaseSession):
                 date=datetime.now(timezone.utc),
                 chat=Chat(id=int(method.chat_id), type="private"),
                 text=getattr(method, "text", None),
+            )
+        if isinstance(method, GetChat):
+            name = self.profiles.get(int(method.chat_id))
+            if name is None:
+                raise TelegramBadRequest(method=method, message="Bad Request: chat not found")
+            return ChatFullInfo(
+                id=int(method.chat_id), type="private", first_name=name,
+                username=self.profile_usernames.get(int(method.chat_id)),
+                accent_color_id=0, max_reaction_count=0,
             )
         if isinstance(method, GetFile):
             return File(file_id=method.file_id, file_unique_id="u", file_path="areas.csv")
@@ -71,9 +82,15 @@ class Client:
         self.transport = transport
         self.weather = weather
         self._seq = 0
+        # Telegram id -> own profile name (defaults to "User<id>") and @username
+        self.names: dict[int, str] = {}
+        self.usernames: dict[int, str] = {}
 
     def _from(self, uid: int) -> dict:
-        return {"id": uid, "is_bot": False, "first_name": f"User{uid}"}
+        sender = {"id": uid, "is_bot": False, "first_name": self.names.get(uid, f"User{uid}")}
+        if uid in self.usernames:
+            sender["username"] = self.usernames[uid]
+        return sender
 
     def _message(self, uid: int, **extra) -> dict:
         self._seq += 1
@@ -174,7 +191,7 @@ async def client(sessionmaker):
     )
     transport = FakeSession()
     weather = FakeWeather()
-    bot = Bot(settings.bot_token, session=transport, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot = Bot(settings.bot_token, session=transport, default=bot_defaults())
     dispatcher = build_dispatcher(settings, sessionmaker, weather)
     yield Client(dispatcher, bot, transport, weather)
     # Feature routers are module-level singletons: detach them so that the next

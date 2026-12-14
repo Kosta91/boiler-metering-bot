@@ -46,6 +46,22 @@ async def _notify(bot: Bot, target: User) -> None:
         log.info("Could not notify user %s: %s", target.id, exc)
 
 
+async def _refresh_name(bot: Bot, session: AsyncSession, target: User) -> None:
+    """Replace the name taken from the admin's contact with the Telegram profile.
+
+    Telegram answers only for people who have already opened the bot; for the
+    others the contact name stays until their first message.
+    """
+    if target.tg_id is None:
+        return
+    try:
+        chat = await bot.get_chat(target.tg_id)
+    except TelegramAPIError as exc:
+        log.info("Profile of user %s is not available yet: %s", target.id, exc)
+        return
+    await users.sync_profile(session, target, chat.full_name, chat.username)
+
+
 # --- user list ---------------------------------------------------------------
 @router.callback_query(F.data == "us:list")
 async def users_list(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
@@ -102,6 +118,7 @@ async def new_user_role(
         full_name=pending["full_name"],
         role=Role(choice),
     )
+    await _refresh_name(bot, session, target)
     await callback.message.edit_text(texts.role_assigned(target))
     await callback.answer()
     await _notify(bot, target)
