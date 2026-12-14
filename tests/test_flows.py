@@ -670,3 +670,56 @@ async def test_names_come_from_telegram_profiles(client, sessionmaker):
     client.names[ADMIN_ID] = "Я" * 200
     await client.text(ADMIN_ID, "/start")
     assert await name_of(ADMIN_ID) == "Я" * 128
+
+
+async def test_adding_a_user_by_telegram_id(client, sessionmaker):
+    """For people whose privacy settings forbid sharing their contact."""
+    newcomer = 5001
+    # The person finds out their id from the bot
+    assert str(newcomer) in texts_of(await client.text(newcomer, "/id"))
+
+    assert "us:addid" in _data(await client.click(ADMIN_ID, "us:list"))
+    await client.click(ADMIN_ID, "us:addid")
+    for bad in ("abc", "-5", "0", "12 34", "9" * 20):
+        assert texts.BAD_USER_ID in texts_of(await client.text(ADMIN_ID, bad))
+    assert await _all(sessionmaker, User) != [] and len(await _all(sessionmaker, User)) == 1
+
+    calls = await client.text(ADMIN_ID, f" {newcomer} ")
+    assert f"ID {newcomer}" in texts_of(calls) and "us:new:stoker" in _data(calls)
+    assert len(await _all(sessionmaker, User)) == 1  # nothing is created before the role is chosen
+    await client.click(ADMIN_ID, "us:new:stoker")
+    added = next(u for u in await _all(sessionmaker, User) if u.tg_id == newcomer)
+    assert (added.role, added.phone, added.full_name, added.is_active) == ("stoker", None, "", True)
+    # No name yet: the id stands in for it
+    assert str(newcomer) in texts_of(await client.click(ADMIN_ID, f"us:card:{added.id}"))
+
+    # The person gets access at once and their profile name appears
+    client.names[newcomer] = "Юрий"
+    client.usernames[newcomer] = "yuriy"
+    assert texts.BTN_LOAD in menu_of(await client.text(newcomer, "/start"))
+    assert "✅" in texts_of(await client.text(newcomer, "4-20"))
+    assert '(<a href="https://t.me/yuriy">Юрий</a>)' in texts_of(await client.text(newcomer, texts.BTN_JOURNAL))
+
+    # Somebody who already opened the bot is added with the profile name straight away
+    client.transport.profiles[5002] = "Олена"
+    await client.click(ADMIN_ID, "us:addid")
+    await client.text(ADMIN_ID, "5002")
+    assert "Олена" in texts_of(await client.click(ADMIN_ID, "us:new:accountant"))
+
+    # Adding an existing id again only changes the role; no duplicate
+    await client.click(ADMIN_ID, "us:addid")
+    await client.text(ADMIN_ID, str(newcomer))
+    await client.click(ADMIN_ID, "us:new:user")
+    users = await _all(sessionmaker, User)
+    assert [(u.tg_id, u.role, u.full_name) for u in users if u.tg_id == newcomer] == [(newcomer, "user", "Юрий")]
+    assert len(users) == 3
+
+    # Environment admins cannot be re-added this way; other roles cannot use it at all
+    await client.click(ADMIN_ID, "us:addid")
+    assert texts.ENV_ADMIN_LOCKED in texts_of(await client.text(ADMIN_ID, str(ADMIN_ID)))
+    assert texts.FORBIDDEN in texts_of(await client.click(5002, "us:addid"))
+    # A stale role button after a cancelled input creates nobody
+    await client.click(ADMIN_ID, "us:addid")
+    await client.text(ADMIN_ID, "/cancel")
+    assert texts.CONTACT_EXPIRED in texts_of(await client.click(ADMIN_ID, "us:new:stoker"))
+    assert len(await _all(sessionmaker, User)) == 3

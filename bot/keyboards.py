@@ -107,6 +107,7 @@ def reports_menu() -> InlineKeyboardMarkup:
 # --- administration ----------------------------------------------------------
 def users_list(users: list[User]) -> InlineKeyboardMarkup:
     rows = [[(texts.user_line(u), f"us:card:{u.id}")] for u in users]
+    rows.append([(texts.IB_ADD_BY_ID, "us:addid")])
     rows.append([(texts.IB_ADD_USER, "us:add")])
     rows.append([(texts.IB_MANAGE, "mg:menu")])
     return _inline(rows)

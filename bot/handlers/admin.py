@@ -78,6 +78,39 @@ async def add_hint(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+# --- adding a user by Telegram id (for people who hide their contact) ---------
+class UserById(StatesGroup):
+    tg_id = State()
+
+
+@router.callback_query(F.data == "us:addid")
+async def add_by_id(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(UserById.tg_id)
+    await callback.message.answer(texts.ASK_USER_ID)
+    await callback.answer()
+
+
+@router.message(StateFilter(UserById.tg_id), PLAIN_TEXT)
+async def user_id_entered(message: Message, state: FSMContext, settings: Settings) -> None:
+    raw = message.text.strip()
+    # Telegram user ids are positive and fit into 52 bits
+    if not raw.isdigit() or not 0 < int(raw) < 2**52:
+        await message.answer(texts.BAD_USER_ID)
+        return
+    tg_id = int(raw)
+    if tg_id in settings.admins:
+        await state.clear()
+        await message.answer(texts.ENV_ADMIN_LOCKED)
+        return
+    # Leave the input state but keep the pending user for the role step
+    await state.set_state(None)
+    await state.update_data(new_user={"tg_id": tg_id, "phone": None, "full_name": ""})
+    await message.answer(
+        texts.ask_role(f"ID {tg_id}", None, True), reply_markup=kb.roles_for_contact()
+    )
+
+
 # --- adding a user by shared contact ----------------------------------------
 @router.message(F.contact)
 async def contact_shared(message: Message, state: FSMContext, settings: Settings) -> None:
