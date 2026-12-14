@@ -1,6 +1,6 @@
 from aiogram import Router
 
-from . import accounting, admin, common, loads, manage, premises, stats
+from . import accounting, admin, common, loads, manage, premises, stats, stock
 
 
 def build_router() -> Router:
@@ -11,6 +11,7 @@ def build_router() -> Router:
         admin.router,
         accounting.router,
         premises.router,
+        stock.router,
         stats.router,
         loads.router,
         common.router,

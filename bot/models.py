@@ -155,6 +155,30 @@ class LoadNorm(Base):
     kg_max: Mapped[Decimal] = mapped_column(Numeric(8, 1))
 
 
+class StockDelivery(Base):
+    """A batch of briquettes put on stock: tonnes at a price per tonne.
+
+    The table doubles as the journal of deliveries: a cancelled entry stays,
+    marked as deleted, and no longer counts towards the stock.
+    """
+
+    __tablename__ = "stock_deliveries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tonnes: Mapped[Decimal] = mapped_column(Numeric(10, 3))
+    price_per_ton: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
+    deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    user: Mapped[User] = relationship(lazy="joined", foreign_keys=[user_id])
+    remover: Mapped[User | None] = relationship(lazy="joined", foreign_keys=[deleted_by])
+
+
 class AppSetting(Base):
     """Switches the administrator changes in the bot (key -> value)."""
 
@@ -162,17 +186,3 @@ class AppSetting(Base):
 
     key: Mapped[str] = mapped_column(String(32), primary_key=True)
     value: Mapped[str] = mapped_column(String(64))
-
-
-class BriquettePrice(Base):
-    """History of purchase prices; the latest row is the current price."""
-
-    __tablename__ = "briquette_prices"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    price_per_ton: Mapped[Decimal] = mapped_column(Numeric(10, 2))
-    valid_from: Mapped[date] = mapped_column(Date)
-    set_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )

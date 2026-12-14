@@ -97,7 +97,7 @@ def month_workbook(
     period: Period,
     totals: list[BoilerTotal],
     loads: list[Load],
-    price: Decimal | None,
+    costs: dict | None,
     tz: ZoneInfo,
     last_day: date,
 ) -> bytes:
@@ -106,16 +106,17 @@ def month_workbook(
     summary = book.active
     summary.title = texts.XLSX_SUMMARY_SHEET
     summary.append([texts.XLSX_PERIOD, texts.fmt_period(period)])
-    summary.append([texts.XLSX_PRICE, float(price) if price is not None else None])
     summary.append([])
-    _header(summary, 4, texts.XLSX_SUMMARY_HEADER)
+    _header(summary, 3, texts.XLSX_SUMMARY_HEADER)
     for total in totals:
-        cost = total.kg / Decimal(1000) * price if price is not None else None
+        # costs is None while no stock delivery has been entered
+        cost = costs.get(total.boiler.id) if costs is not None else None
         summary.append(
             [
                 texts.house_label(total.boiler.code),
                 float(total.kg),
-                round(float(cost), 2) if cost is not None else None,
+                float(cost.cost) if cost is not None else (0 if costs is not None else None),
+                float(cost.unpriced_kg) if cost is not None and cost.unpriced_kg else None,
             ]
         )
 

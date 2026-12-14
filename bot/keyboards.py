@@ -13,7 +13,7 @@ from aiogram.types import (
 )
 
 from . import texts
-from .models import Boiler, House, Load, LoadNorm, Premise, Role, User
+from .models import Boiler, House, Load, LoadNorm, Premise, Role, StockDelivery, User
 
 ASSIGNABLE_ROLES = (Role.STOKER, Role.ACCOUNTANT, Role.USER, Role.ADMIN)
 
@@ -36,7 +36,8 @@ def main_menu(role: str) -> ReplyKeyboardMarkup:
         rows.append([texts.BTN_REPORTS, texts.BTN_PREMISES])
     if role == Role.ADMIN.value:
         rows.append([texts.BTN_MANAGE])
-    rows.append([texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP])
+    rows.append([texts.BTN_STOCK, texts.BTN_TEMP])
+    rows.append([texts.BTN_NORMS, texts.BTN_HELP])
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=t) for t in row] for row in rows],
         resize_keyboard=True,
@@ -98,7 +99,6 @@ def reports_menu() -> InlineKeyboardMarkup:
         [
             [(texts.IB_REPORT_MONTH, "ac:month:0")],
             [(texts.IB_REPORT_PREV_MONTH, "ac:month:-1")],
-            [(texts.IB_PRICE, "ac:price")],
             [(texts.IB_JOURNAL, "ac:journal")],
         ]
     )
@@ -302,3 +302,20 @@ def house_confirm_delete(house: House) -> InlineKeyboardMarkup:
     return _inline(
         [[(texts.IB_CONFIRM_DELETE, f"hs:dd:{house.id}"), (texts.IB_CANCEL, f"hs:c:{house.id}")]]
     )
+
+
+# --- stock -------------------------------------------------------------------
+def stock_actions() -> InlineKeyboardMarkup:
+    return _inline([[(texts.IB_STOCK_ADD, "sk:add"), (texts.IB_STOCK_LOG, "sk:log")]])
+
+
+def stock_journal(entries: list[StockDelivery], tz: ZoneInfo) -> InlineKeyboardMarkup | None:
+    """One "cancel" button per entry that still counts towards the stock."""
+    rows = [
+        [(texts.stock_journal_button(e, tz), f"sk:d:{e.id}")] for e in entries if not e.is_deleted
+    ]
+    return _inline(rows) if rows else None
+
+
+def stock_confirm_cancel(entry: StockDelivery) -> InlineKeyboardMarkup:
+    return _inline([[(texts.IB_STOCK_CANCEL, f"sk:dd:{entry.id}"), (texts.IB_CANCEL, "sk:back")]])

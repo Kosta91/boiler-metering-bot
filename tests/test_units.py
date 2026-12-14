@@ -13,8 +13,7 @@ from bot import periods, reports, texts
 from bot.config import load_settings, parse_admins
 from bot.models import LoadNorm
 from bot.parsing import ParseError, normalize_code, parse_kg, parse_load
-from bot.services import norms, premises
-from bot.services.billing import fuel_cost
+from bot.services import norms, premises, stock
 
 MAX = Decimal("100")
 KYIV = ZoneInfo("Europe/Kyiv")
@@ -117,11 +116,6 @@ def test_periods():
     for bad in ("", "soon", "14.12.2026-01.12.2026", "32.12.2026", "1.12-2.12-3.12", "1.12 x"):
         with pytest.raises(ValueError):
             periods.parse_period(bad, KYIV, now)
-
-
-def test_fuel_cost():
-    assert fuel_cost(Decimal("1200"), Decimal("10000")) == Decimal("12000.00")
-    assert fuel_cost(Decimal("35.5"), Decimal("9999.99")) == Decimal("355.00")
 
 
 def test_premises_csv():
@@ -318,3 +312,57 @@ def test_premises_wide_layout():
         with pytest.raises(premises.TableFormatError) as info:
             premises.parse_csv(bad)
         assert info.value.line == line, bad
+
+
+def test_stock_fifo_and_average():
+    batches = [(Decimal("9500"), Decimal("1.5")), (Decimal("10200.50"), Decimal("2")), (Decimal("9500"), Decimal("1"))]
+
+    untouched = stock.summarize(batches, Decimal(0))
+    # Batches with the same price are shown as one line
+    assert untouched.groups == [(Decimal("9500"), Decimal("2.5")), (Decimal("10200.50"), Decimal("2"))]
+    assert untouched.total_tonnes == Decimal("4.5") and untouched.shortage_tonnes == 0
+    assert untouched.average_price == Decimal("9811.33")
+
+    # The oldest batch goes first, whatever its price
+    partly = stock.summarize(batches, Decimal("2000"))
+    assert partly.groups == [(Decimal("9500"), Decimal("1")), (Decimal("10200.50"), Decimal("1.5"))]
+    assert partly.average_price == Decimal("9920.30")
+
+    empty = stock.summarize(batches, Decimal("4500"))
+    assert (empty.groups, empty.total_tonnes, empty.average_price, empty.shortage_tonnes) == ([], 0, None, 0)
+    over = stock.summarize(batches, Decimal("4750.5"))
+    assert over.total_tonnes == 0 and over.shortage_tonnes == Decimal("0.2505") and over.tracked
+
+    nothing = stock.summarize([], Decimal(0))
+    assert not nothing.tracked and nothing.groups == []
+
+    assert stock.parse_tonnes(" 5,5 ") == Decimal("5.500")
+    assert stock.parse_tonnes("0.0015") == Decimal("0.002")
+    assert stock.parse_price("9 500,5") == Decimal("9500.50")
+    for bad in ("", "abc", "0", "-1", "nan", "inf", "0.0001", "10001"):
+        with pytest.raises(stock.StockError):
+            stock.parse_tonnes(bad)
+    for bad in ("", "x", "0", "-5", "10000000"):
+        with pytest.raises(stock.StockError):
+            stock.parse_price(bad)
+    assert texts.fmt_tonnes(Decimal("3.150")) == "3.15 т" and texts.fmt_tonnes(Decimal("2.000")) == "2 т"
+    assert texts.fmt_price(Decimal("10200.50")) == "10 200.50 грн" and texts.fmt_price(Decimal("9500.00")) == "9 500 грн"
+
+
+def test_loads_are_priced_by_the_earliest_deliveries():
+    batches = [(Decimal("9000"), Decimal("0.1")), (Decimal("10000"), Decimal("0.2"))]
+    loads = [Decimal(kg) for kg in ("60", "60", "100", "80", "50")]
+    priced = stock.price_loads(batches, loads)
+    assert priced == [
+        (Decimal("540"), 0),                    # 60 kg of the 9 000 batch
+        (Decimal("360") + Decimal("200"), 0),   # last 40 kg at 9 000, then 20 kg at 10 000
+        (Decimal("1000"), 0),
+        (Decimal("800"), 0),                    # exactly empties the second batch
+        (Decimal("0"), Decimal("50")),          # nothing left: no price yet
+    ]
+    # The whole stock is valued once, no kilogram is priced twice
+    assert sum(cost for cost, _ in priced) == Decimal("0.1") * 9000 + Decimal("0.2") * 10000
+    # A later delivery prices what was burnt beyond the stock
+    assert stock.price_loads(batches + [(Decimal("11000"), Decimal("1"))], loads)[-1] == (Decimal("550"), 0)
+    assert stock.price_loads([], [Decimal("40")]) == [(Decimal("0"), Decimal("40"))]
+    assert stock.price_loads(batches, []) == []

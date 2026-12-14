@@ -12,7 +12,9 @@ from sqlalchemy import select
 
 from bot import texts
 from bot.config import load_settings
-from bot.models import Boiler, BriquettePrice, House, Load, LoadEdit, LoadNorm, Premise, Role, User
+from bot.models import (
+    Boiler, House, Load, LoadEdit, LoadNorm, Premise, Role, StockDelivery, User,
+)
 
 from .conftest import ADMIN_ID, buttons_of, menu_of, texts_of
 
@@ -50,12 +52,12 @@ async def test_access_and_menus(client, sessionmaker):
     await _add(client, VIEWER, Role.USER, "+380503333333")
 
     assert set(menu_of(await client.text(STOKER, "/start"))) == {
-        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
     }
     assert set(menu_of(await client.text(ACCOUNTANT, "/start"))) == {
-        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_STOCK, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
     }
-    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP}
+    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP}
 
     # The daily journal is available to every role, even on an empty day
     for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
@@ -93,7 +95,7 @@ async def test_access_and_menus(client, sessionmaker):
     for uid in (ACCOUNTANT, STOKER, VIEWER):
         assert texts.UNKNOWN in texts_of(await client.text(uid, texts.BTN_MANAGE))
     for uid, data in (
-        (VIEWER, "ld:b:1"), (VIEWER, "ld:ok:1:40"), (VIEWER, "ac:price"), (STOKER, "ac:month:0"),
+        (VIEWER, "ld:b:1"), (VIEWER, "ld:ok:1:40"), (VIEWER, "ac:journal"), (STOKER, "ac:month:0"),
         (STOKER, "pr:h:1:0"), (VIEWER, "pr:add:1"), (ACCOUNTANT, "us:list"), (ACCOUNTANT, "mg:menu"), (ACCOUNTANT, "mg:boilers"),
         (STOKER, "bl:add"), (ACCOUNTANT, "bl:dd:1"), (ACCOUNTANT, "hs:add"), (STOKER, "hs:dd:1"),
         (STOKER, "us:role:1:admin"), (ACCOUNTANT, "nm:b:1"), (STOKER, "nm:add:1"),
@@ -412,31 +414,43 @@ async def test_premises_management(client, sessionmaker):
 async def test_accounting(client, sessionmaker):
     await _add(client, STOKER, Role.STOKER)
     await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
-    for _ in range(3):
-        await client.text(STOKER, "2a-100")
-    await client.text(STOKER, "4-100")
 
-    # The reports menu has no debt calculation: that is not the bot's job
+    # The reports menu: no debt calculation and no separately entered price
     menu = _data(await client.text(ACCOUNTANT, texts.BTN_REPORTS))
-    assert menu == ["ac:month:0", "ac:month:-1", "ac:price", "ac:journal"]
-    assert texts.FORBIDDEN in texts_of(await client.click(ACCOUNTANT, "ac:debt:0"))
+    assert menu == ["ac:month:0", "ac:month:-1", "ac:journal"]
+    for gone in ("ac:debt:0", "ac:price"):
+        assert texts.FORBIDDEN in texts_of(await client.click(ACCOUNTANT, gone))
 
-    # Without a price the report has totals only
-    assert texts.NO_PRICE in texts_of(await client.click(ACCOUNTANT, "ac:month:0"))
-    await client.click(ACCOUNTANT, "ac:price")
-    assert texts.BAD_PRICE in texts_of(await client.text(ACCOUNTANT, "free"))
-    await client.text(ACCOUNTANT, "10 000,50")
-    await client.click(ACCOUNTANT, "ac:price")
-    await client.text(ACCOUNTANT, "10000")
-    prices = await _all(sessionmaker, BriquettePrice)
-    assert [p.price_per_ton for p in prices] == [Decimal("10000.50"), Decimal("10000.00")]
+    async def add_delivery(tonnes, price):
+        await client.click(ACCOUNTANT, "sk:add")
+        await client.text(ACCOUNTANT, tonnes)
+        await client.text(ACCOUNTANT, price)
+
+    def summary_rows(calls):
+        document = next(c for c in calls if type(c).__name__ == "SendDocument")
+        book = load_workbook(io.BytesIO(document.document.data))
+        return book, [r for r in book[texts.XLSX_SUMMARY_SHEET].iter_rows(min_row=4, values_only=True)]
+
+    # Burnt before the stock is tracked: counted, but there is nothing to price it with
+    await client.text(STOKER, "2a-100")
+    calls = await client.click(ACCOUNTANT, "ac:month:0")
+    assert "Стоимость не рассчитана" in texts_of(calls)
+    assert summary_rows(calls)[1] == [("2А", 100, None, None), ("4", 0, None, None), ("4Б", 0, None, None)]
+
+    # Two deliveries at different prices; loads are taken from the earliest one first
+    await add_delivery("0.15", "9000")
+    await add_delivery("0.5", "10000")
+    await client.text(STOKER, "2a-100")   # 100 kg at 9 000                    =   900
+    await client.text(STOKER, "4-100")    # 50 kg at 9 000 + 50 kg at 10 000   =   950
+    await client.text(STOKER, "2a-100")   # 100 kg at 10 000                   = 1 000
 
     calls = await client.click(ACCOUNTANT, "ac:month:0")
-    assert "4 000" in texts_of(calls)  # 400 kg at 10 000 per ton
-    document = next(c for c in calls if type(c).__name__ == "SendDocument")
-    book = load_workbook(io.BytesIO(document.document.data))
-    summary = [r for r in book[texts.XLSX_SUMMARY_SHEET].iter_rows(min_row=5, values_only=True)]
-    assert summary == [("2А", 300, 3000), ("4", 100, 1000), ("4Б", 0, 0)]
+    report = texts_of(calls)
+    assert "Стоимость израсходованного топлива: <b>2 850.00 грн</b>" in report
+    assert "Котёл 2А: 1 900.00 грн" in report and "Котёл 4: 950.00 грн" in report
+    assert "Без цены (не покрыто поставками): 100 кг" in report  # the load made before tracking
+    book, rows = summary_rows(calls)
+    assert rows == [("2А", 300, 1900, 100), ("4", 100, 950, None), ("4Б", 0, 0, None)]
     grid = book[texts.XLSX_DAILY_SHEET]
     assert [c.value for c in grid[1]] == [None, "Котел 2а", "Котел 4", "Котел 4б", "ВСЕГО"]
     filled = [
@@ -445,6 +459,30 @@ async def test_accounting(client, sessionmaker):
         if any(c.value is not None for c in row[1:4])
     ]
     assert filled == [[300, 100, None]]  # all loads of this test fall into one slot
+
+    # Correcting a load re-prices everything after it: 2A's first tracked load becomes 150 kg,
+    # which uses up the whole 9 000 batch
+    first_tracked = (await _all(sessionmaker, Load))[1]
+    await client.click(ADMIN_ID, f"ld:e:{first_tracked.id}")
+    await client.text(ADMIN_ID, "50")
+    report = texts_of(await client.click(ACCOUNTANT, "ac:month:0"))
+    # 50 at 9 000 = 450; then 100 at 9 000 = 900; then 100 at 10 000 = 1 000
+    assert "Котёл 2А: 1 450.00 грн" in report and "Котёл 4: 900.00 грн" in report
+
+    # Burning beyond the stock has no price until the next delivery arrives
+    for _ in range(4):
+        await client.text(STOKER, "4б-100")   # 400 kg at 10 000, stock is now empty
+    await client.text(STOKER, "4б-100")       # nothing left for this one
+    report = texts_of(await client.click(ACCOUNTANT, "ac:month:0"))
+    assert "Котёл 4Б: 4 000.00 грн" in report
+    assert "Без цены (не покрыто поставками): 200 кг" in report
+    await add_delivery("1", "11000")
+    report = texts_of(await client.click(ACCOUNTANT, "ac:month:0"))
+    assert "Котёл 4Б: 5 100.00 грн" in report  # the overrun is priced by the new delivery
+    assert "Без цены (не покрыто поставками): 100 кг" in report
+    # ... and the stock view agrees: 1 t minus those 100 kg
+    assert "Запасы брикетов: 0.9 т" in texts_of(await client.text(STOKER, texts.BTN_STOCK))
+
     # Previous month is empty: text only
     calls = await client.click(ACCOUNTANT, "ac:month:-1")
     assert not any(type(c).__name__ == "SendDocument" for c in calls)
@@ -792,7 +830,7 @@ async def test_open_access(client, sessionmaker):
     client.usernames[STRANGER] = "neighbour"
     calls = await client.text(STRANGER, "/start")
     assert set(menu_of(calls)) == {
-        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
     }
     stranger = await user(STRANGER)
     assert (stranger.role, stranger.full_name, stranger.username) == ("user", "Сосед", "neighbour")
@@ -915,3 +953,111 @@ async def test_user_list_shows_staff_only_and_is_paged(client, sessionmaker):
     # Only the admin can browse users
     for data in ("us:list", "us:g:stoker:0", f"us:card:{resident.id}", "us:addid"):
         assert texts.FORBIDDEN in texts_of(await client.click(ACCOUNTANT, data))
+
+
+async def test_stock(client, sessionmaker):
+    await _add(client, STOKER, Role.STOKER, "+380501111111")
+    await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
+    await _add(client, VIEWER, Role.USER, "+380503333333")
+
+    # What was burnt before the stock started to be tracked is not subtracted later
+    await client.text(STOKER, "2а-100")
+
+    # Everybody can look; only the accountant and the admin get the buttons
+    for uid in (VIEWER, STOKER):
+        calls = await client.text(uid, texts.BTN_STOCK)
+        assert texts_of(calls) == texts.STOCK_EMPTY and buttons_of(calls) == []
+    for uid in (ACCOUNTANT, ADMIN_ID):
+        assert _data(await client.text(uid, texts.BTN_STOCK)) == ["sk:add", "sk:log"]
+    assert texts.STOCK_JOURNAL_EMPTY in texts_of(await client.click(ACCOUNTANT, "sk:log"))
+    for uid in (VIEWER, STOKER, STRANGER):
+        for data in ("sk:add", "sk:log", "sk:d:1", "sk:dd:1"):
+            assert texts.FORBIDDEN in texts_of(await client.click(uid, data))
+
+    # The accountant enters a delivery: tonnes, then the price per tonne
+    await client.click(ACCOUNTANT, "sk:add")
+    for bad in ("много", "0", "-2", "99999"):
+        assert texts.BAD_STOCK_TONNES in texts_of(await client.text(ACCOUNTANT, bad))
+    await client.text(ACCOUNTANT, "1,5")
+    for bad in ("дорого", "0", "-1"):
+        assert texts.BAD_STOCK_PRICE in texts_of(await client.text(ACCOUNTANT, bad))
+    assert await _all(sessionmaker, StockDelivery) == []
+    reply = texts_of(await client.text(ACCOUNTANT, "9 500"))
+    assert reply == (
+        "✅ Внесено: 1.5 т по 9 500 грн\n\n"
+        "Запасы брикетов: 1.5 т\n\n9 500 грн - 1.5 т\n\nСредняя цена тонны: 9 500 грн"
+    )
+    # The admin adds a second, more expensive batch
+    await client.click(ADMIN_ID, "sk:add")
+    await client.text(ADMIN_ID, "2")
+    await client.text(ADMIN_ID, "10200,50")
+    rows = await _all(sessionmaker, StockDelivery)
+    assert [(r.tonnes, r.price_per_ton, r.user.tg_id) for r in rows] == [
+        (Decimal("1.500"), Decimal("9500.00"), ACCOUNTANT),
+        (Decimal("2.000"), Decimal("10200.50"), ADMIN_ID),
+    ]
+
+    # A plain user sees the stock grouped by price and the average price of a tonne
+    assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
+        "Запасы брикетов: 3.5 т\n\n"
+        "9 500 грн - 1.5 т\n10 200.50 грн - 2 т\n\n"
+        "Средняя цена тонны: 9 900.29 грн"
+    )
+
+    # Loads consume the oldest batch first
+    for _ in range(3):
+        await client.text(STOKER, "2а-100")
+    await client.text(STOKER, "4-50")
+    assert texts_of(await client.text(STOKER, texts.BTN_STOCK)) == (
+        "Запасы брикетов: 3.15 т\n\n"
+        "9 500 грн - 1.15 т\n10 200.50 грн - 2 т\n\n"
+        "Средняя цена тонны: 9 944.76 грн"
+    )
+    # A corrected or deleted load changes the stock accordingly
+    last = (await _all(sessionmaker, Load))[-1]
+    await client.click(STOKER, f"ld:dd:{last.id}")
+    assert "Запасы брикетов: 3.2 т" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))
+
+    # The journal: who entered what; a wrong entry is cancelled, not erased
+    calls = await client.click(ACCOUNTANT, "sk:log")
+    journal = re.sub(r"\d\d\.\d\d\.\d{4} \d\d:\d\d", "DATE", texts_of(calls)).strip()
+    assert journal == (
+        "Журнал пополнений:\n"
+        'DATE - 2 т по 10 200.50 грн (<a href="tg://user?id=1000">User1000</a>)\n'
+        'DATE - 1.5 т по 9 500 грн (<a href="tg://user?id=2002">User2002</a>)'
+    )
+    assert _data(calls) == [f"sk:d:{rows[1].id}", f"sk:d:{rows[0].id}"]
+    calls = await client.click(ACCOUNTANT, f"sk:d:{rows[0].id}")
+    assert "Отменить пополнение" in texts_of(calls) and _data(calls) == [f"sk:dd:{rows[0].id}", "sk:back"]
+    assert "Запасы брикетов: 3.2 т" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))  # only asked so far
+    assert _data(await client.click(ACCOUNTANT, "sk:back")) == [f"sk:d:{rows[1].id}", f"sk:d:{rows[0].id}"]
+    calls = await client.click(ACCOUNTANT, f"sk:dd:{rows[0].id}")
+    assert "<s>" in texts_of(calls) and "отменено" in texts_of(calls)
+    assert _data(calls) == [f"sk:d:{rows[1].id}"]
+    assert texts.STOCK_ENTRY_NOT_FOUND in texts_of(await client.click(ACCOUNTANT, f"sk:dd:{rows[0].id}"))
+    cancelled = (await _all(sessionmaker, StockDelivery))[0]
+    assert cancelled.is_deleted and cancelled.remover.tg_id == ACCOUNTANT and cancelled.deleted_at
+    # Now the 2 t batch is the only one and the 300 kg burnt come out of it
+    assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
+        "Запасы брикетов: 1.7 т\n\n10 200.50 грн - 1.7 т\n\nСредняя цена тонны: 10 200.50 грн"
+    )
+
+    # Burning more than was ever entered shows a negative balance
+    await client.click(ADMIN_ID, f"sk:dd:{rows[1].id}")
+    await client.click(ADMIN_ID, "sk:add")
+    await client.text(ADMIN_ID, "0.05")
+    await client.text(ADMIN_ID, "9000")
+    await client.text(STOKER, "4б-100")
+    assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
+        "Запасы брикетов: −0.05 т"
+    )
+    # A new delivery first covers the negative balance
+    await client.click(ADMIN_ID, "sk:add")
+    await client.text(ADMIN_ID, "1")
+    await client.text(ADMIN_ID, "9000")
+    assert "Запасы брикетов: 0.95 т\n\n9 000 грн - 0.95 т" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))
+
+    # A menu button pressed mid-entry is not taken for a number
+    await client.click(ACCOUNTANT, "sk:add")
+    assert "Запасы брикетов" in texts_of(await client.text(ACCOUNTANT, texts.BTN_STOCK))
+    assert len(await _all(sessionmaker, StockDelivery)) == 4

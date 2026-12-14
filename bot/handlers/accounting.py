@@ -1,31 +1,24 @@
-"""Accountant flow: monthly reports, briquette price, edit journal."""
+"""Accountant flow: monthly reports and the edit journal."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
 
 from aiogram import F, Router
-from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import keyboards as kb
 from .. import periods, reports, texts
 from ..config import Settings
-from ..filters import PLAIN_TEXT, RoleFilter
-from ..models import Role, User
-from ..services import billing, loads, stats
+from ..filters import RoleFilter
+from ..models import Role
+from ..services import loads, stats, stock
 
 router = Router(name="accounting")
 router.message.filter(RoleFilter(Role.ACCOUNTANT))
 router.callback_query.filter(RoleFilter(Role.ACCOUNTANT))
-
-
-class PriceInput(StatesGroup):
-    value = State()
 
 
 def _file_name(template: str, period: periods.Period) -> str:
@@ -45,47 +38,18 @@ async def month_report(callback: CallbackQuery, session: AsyncSession, settings:
     period = periods.month(settings.tz, int(callback.data.split(":")[2]))
     totals = await stats.boiler_totals(session, period)
     loads_list = await stats.loads_in_period(session, period)
-    price_row = await billing.current_price(session)
-    price = price_row.price_per_ton if price_row else None
-    await callback.message.answer(texts.month_report(period, totals, price))
+    # Fuel cost by the prices of the stock deliveries the loads were taken from (FIFO)
+    costs = await stock.period_costs(session, period.start, period.end)
+    await callback.message.answer(texts.month_report(period, totals, costs))
     if loads_list:
         today = datetime.now(settings.tz).date()
         await callback.message.answer_document(
             BufferedInputFile(
-                reports.month_workbook(period, totals, loads_list, price, settings.tz, today),
+                reports.month_workbook(period, totals, loads_list, costs, settings.tz, today),
                 filename=_file_name(texts.MONTH_FILE, period),
             )
         )
     await callback.answer()
-
-
-@router.callback_query(F.data == "ac:price")
-async def price_ask(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
-    current = await billing.current_price(session)
-    await state.set_state(PriceInput.value)
-    await callback.message.answer(
-        texts.price_prompt(
-            current.price_per_ton if current else None, current.valid_from if current else None
-        )
-    )
-    await callback.answer()
-
-
-@router.message(StateFilter(PriceInput.value), PLAIN_TEXT)
-async def price_entered(
-    message: Message, state: FSMContext, session: AsyncSession, user: User, settings: Settings
-) -> None:
-    try:
-        price = Decimal(message.text.strip().replace(" ", "").replace(",", "."))
-    except InvalidOperation:
-        price = Decimal(0)
-    if not price.is_finite() or price <= 0 or price >= Decimal("100000000"):
-        await message.answer(texts.BAD_PRICE)
-        return
-    price = price.quantize(Decimal("0.01"))
-    await state.clear()
-    await billing.set_price(session, price, user.id, datetime.now(settings.tz).date())
-    await message.answer(texts.price_saved(price))
 
 
 @router.callback_query(F.data == "ac:journal")

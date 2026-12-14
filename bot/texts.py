@@ -14,7 +14,7 @@ from decimal import Decimal
 from html import escape
 from zoneinfo import ZoneInfo
 
-from .models import Boiler, House, Load, LoadEdit, LoadNorm, Premise, Role, User
+from .models import Boiler, House, Load, LoadEdit, LoadNorm, Premise, Role, StockDelivery, User
 from .parsing import ParseError
 from .periods import Period
 
@@ -26,13 +26,14 @@ BTN_STATS = "📊 Статистика"
 BTN_REPORTS = "📑 Отчёты"
 BTN_PREMISES = "🏠 Помещения"
 BTN_MANAGE = "⚙️ Управление"
+BTN_STOCK = "📦 Запасы"
 BTN_TEMP = "🌡 Температура"
 BTN_NORMS = "📏 Нормы"
 BTN_HELP = "ℹ️ Помощь"
 BTN_SHARE_PHONE = "📱 Отправить мой номер"
 
 MENU_BUTTONS = frozenset(
-    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_STATS, BTN_REPORTS, BTN_PREMISES, BTN_MANAGE, BTN_TEMP, BTN_NORMS, BTN_HELP}
+    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_STATS, BTN_REPORTS, BTN_PREMISES, BTN_MANAGE, BTN_STOCK, BTN_TEMP, BTN_NORMS, BTN_HELP}
 )
 
 # --- inline buttons ----------------------------------------------------------
@@ -48,7 +49,6 @@ IB_CUSTOM = "Задать период"
 IB_ALL_BOILERS = "Все котлы"
 IB_REPORT_MONTH = "Расход за текущий месяц"
 IB_REPORT_PREV_MONTH = "Расход за прошлый месяц"
-IB_PRICE = "Цена тонны брикетов"
 IB_JOURNAL = "Журнал правок"
 IB_ADD_USER = "➕ Как добавить пользователя"
 IB_ADD_BY_ID = "➕ Добавить / найти по ID"
@@ -81,6 +81,9 @@ IB_NO_BOILER = "Без котла"
 IB_MANAGE = "« Управление"
 IB_OPEN_ON = "🔓 Открытый доступ: вкл"
 IB_OPEN_OFF = "🔒 Открытый доступ: выкл"
+IB_STOCK_ADD = "➕ Пополнить"
+IB_STOCK_LOG = "Журнал пополнений"
+IB_STOCK_CANCEL = "Да, отменить запись"
 IB_LOAD_CONFIRM = "Да, записать"
 IB_LOAD_REJECT = "Нет, не записывать"
 
@@ -240,6 +243,9 @@ def help_text(role: str, boilers: list[str]) -> str:
         "<b>Журнал за сегодня</b>",
         "«" + BTN_JOURNAL + "» — когда и сколько загружено в каждый котёл сегодня, одним сообщением.",
         "",
+        "<b>Запасы</b>",
+        "«" + BTN_STOCK + "» — сколько брикетов осталось на складе, по ценам, и средняя цена тонны.",
+        "",
         "<b>Температура</b>",
         "«" + BTN_TEMP + "» — текущая температура на улице.",
         "",
@@ -253,8 +259,16 @@ def help_text(role: str, boilers: list[str]) -> str:
         lines += [
             "",
             "<b>Отчёты</b>",
-            "«" + BTN_REPORTS + "» — расход за месяц, цена тонны брикетов, "
+            "«" + BTN_REPORTS + "» — расход за месяц со стоимостью по ценам поставок "
+            "(расход списывается с самых ранних поставок), "
             "журнал правок.",
+            "",
+            "<b>Пополнение запасов</b>",
+            "В «" + BTN_STOCK + "»: «" + IB_STOCK_ADD + "» — тонны и цена за тонну; "
+            "«" + IB_STOCK_LOG + "» — кто, когда и сколько внёс, там же можно отменить ошибочную запись. "
+            "Остаток уменьшается на загрузки, внесённые кочегарами, начиная с первого пополнения; "
+            "сначала расходуются самые ранние партии. Если сожгли больше, чем внесено, "
+            "остаток показывается отрицательным, и следующее пополнение сначала покрывает его.",
             "",
             "<b>Помещения</b>",
             "«" + BTN_PREMISES + "» — список помещений каждого дома: добавление, "
@@ -502,38 +516,90 @@ def day_journal(boilers: list[Boiler], loads: list[Load], tz: ZoneInfo) -> str:
 JOURNAL_DAY_EMPTY = "Сегодня загрузок не было."
 
 
+# --- stock ---------------------------------------------------------------------
+def fmt_tonnes(value: Decimal) -> str:
+    text = f"{value:,.3f}".replace(",", " ").rstrip("0").rstrip(".").replace("-", "−")
+    return f"{text} т"
+
+
+def fmt_price(value: Decimal) -> str:
+    text = f"{value:,.2f}".replace(",", " ")
+    return (text[:-3] if text.endswith(".00") else text) + " грн"
+
+
+def stock_summary(summary) -> str:
+    """What is left on stock, grouped by price, and the average price of a tonne."""
+    if not summary.tracked:
+        return STOCK_EMPTY
+    # More burnt than entered (the bookkeeping lags behind): a negative balance
+    balance = summary.total_tonnes - summary.shortage_tonnes
+    lines = [f"Запасы брикетов: {fmt_tonnes(balance)}"]
+    if summary.groups:
+        lines.append("")
+        lines += [f"{fmt_price(price)} - {fmt_tonnes(tonnes)}" for price, tonnes in summary.groups]
+        lines += ["", f"Средняя цена тонны: {fmt_price(summary.average_price)}"]
+    return "\n".join(lines)
+
+
+STOCK_EMPTY = "Запасы не внесены."
+ASK_STOCK_TONNES = "Сколько тонн поступило? Отправьте число, например <code>5</code> или <code>5,5</code>."
+ASK_STOCK_PRICE = "Цена за тонну в гривнах? Например <code>9500</code>."
+BAD_STOCK_TONNES = "❌ Количество — положительное число тонн, например <code>5,5</code>."
+BAD_STOCK_PRICE = "❌ Цена — положительное число, например <code>9500</code> или <code>9500,50</code>."
+STOCK_ENTRY_NOT_FOUND = "Запись не найдена или уже отменена."
+STOCK_JOURNAL_EMPTY = "Пополнений ещё не было."
+
+
+def stock_entry(delivery: StockDelivery) -> str:
+    return f"{fmt_tonnes(delivery.tonnes)} по {fmt_price(delivery.price_per_ton)}"
+
+
+def stock_added(delivery: StockDelivery) -> str:
+    return f"✅ Внесено: {stock_entry(delivery)}"
+
+
+def stock_journal(entries: list[StockDelivery], tz: ZoneInfo) -> str:
+    if not entries:
+        return STOCK_JOURNAL_EMPTY
+    lines = ["Журнал пополнений:"]
+    for entry in entries:
+        line = f"{fmt_dt(entry.created_at, tz)} - {stock_entry(entry)} ({user_link(entry.user)})"
+        if entry.is_deleted:
+            who = f" ({user_link(entry.remover)})" if entry.remover is not None else ""
+            line = f"<s>{line}</s> отменено{who}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def stock_journal_button(entry: StockDelivery, tz: ZoneInfo) -> str:
+    stamp = entry.created_at.astimezone(tz).strftime("%d.%m %H:%M")
+    return f"🗑 {stamp} · {stock_entry(entry)}"
+
+
+def confirm_stock_cancel(entry: StockDelivery, tz: ZoneInfo) -> str:
+    return (
+        f"Отменить пополнение {fmt_dt(entry.created_at, tz)} — {stock_entry(entry)}? "
+        "Запись останется в журнале как отменённая, из запасов она будет вычтена."
+    )
+
+
 # --- accounting --------------------------------------------------------------
 REPORTS_MENU = "Отчёты и расчёты:"
-NO_PRICE = "Цена тонны брикетов не задана. Укажите её: «" + IB_PRICE + "»."
-BAD_PRICE = "❌ Цена должна быть положительным числом, например <code>9500</code> или <code>9500.50</code>."
-JOURNAL_EMPTY = "Журнал правок пуст."
-
-
-def price_prompt(price: Decimal | None, since: date | None) -> str:
-    current = (
-        f"Текущая цена: <b>{fmt_money(price)}</b> за тонну (с {fmt_day(since)})."
-        if price is not None and since is not None
-        else "Цена пока не задана."
-    )
-    return current + "\nОтправьте новую закупочную цену тонны брикетов в гривнах или /cancel."
-
-
-def price_saved(price: Decimal) -> str:
-    return f"✅ Цена сохранена: <b>{fmt_money(price)}</b> за тонну."
-
-
-def month_report(period: Period, totals: list, price: Decimal | None) -> str:
+def month_report(period: Period, totals: list, costs: dict | None) -> str:
+    """Consumption per boiler and its cost by stock prices (earliest deliveries first)."""
     lines = [stats_summary(period, totals)]
-    if price is not None:
-        total_kg = sum((t.kg for t in totals), Decimal(0))
-        cost = total_kg / Decimal(1000) * price
-        lines += [
-            "",
-            f"Цена тонны: {fmt_money(price)}",
-            f"Стоимость израсходованного топлива: <b>{fmt_money(cost)}</b>",
-        ]
-    else:
-        lines += ["", NO_PRICE]
+    if costs is None:
+        lines += ["", "Стоимость не рассчитана: запасы не внесены («" + BTN_STOCK + "»)."]
+        return "\n".join(lines)
+    total = sum((c.cost for c in costs.values()), Decimal(0))
+    unpriced = sum((c.unpriced_kg for c in costs.values()), Decimal(0))
+    lines += ["", f"Стоимость израсходованного топлива: <b>{fmt_money(total)}</b>"]
+    for item in totals:
+        boiler_cost = costs.get(item.boiler.id)
+        if boiler_cost is not None and boiler_cost.cost > 0:
+            lines.append(f"{boiler_label(item.boiler)}: {fmt_money(boiler_cost.cost)}")
+    if unpriced > 0:
+        lines += ["", f"Без цены (не покрыто поставками): {fmt_kg(unpriced)}"]
     return "\n".join(lines)
 
 
@@ -563,8 +629,7 @@ PREMISES_EXPORT_CAPTION = (
     "и отправить боту обратно."
 )
 XLSX_PERIOD = "Период"
-XLSX_PRICE = "Цена тонны, грн"
-XLSX_SUMMARY_HEADER = ["Котёл", "Расход, кг", "Стоимость, грн"]
+XLSX_SUMMARY_HEADER = ["Котёл", "Расход, кг", "Стоимость, грн", "Без цены, кг"]
 XLSX_GRAND_TOTAL = "ВСЕГО"
 MONTH_FILE = "rashod_{first}_{last}.xlsx"
 

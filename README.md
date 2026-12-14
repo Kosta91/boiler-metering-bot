@@ -41,9 +41,9 @@ an admin and use "Management" to add boilers, houses, load norms and users.
 | Role | Can do |
 |------|--------|
 | admin | everything below + the "Management" menu: boilers, houses, recommended load table, users and roles |
-| accountant | monthly consumption report (with fuel cost), briquette price, edit journal, premises (add / list / edit), everything a user can |
+| accountant | monthly consumption report (fuel cost by stock prices), stock deliveries and their journal, edit journal, premises (add / list / edit), everything a user can |
 | stoker | enter loads, correct/delete own loads, everything a user can |
-| user | today's load journal as a plain message; statistics per boiler or total, for today / month / custom period |
+| user | today's load journal as a plain message; briquette stock by price and the average price; current temperature; load norms; statistics per boiler or total, for today / month / custom period |
 
 Reports for the accountant are Excel workbooks (`.xlsx`, also opens in Google
 Sheets) accompanied by a short text summary. Quick views (today's journal,
@@ -138,11 +138,29 @@ The import is an upsert by (house, name): premises missing from the file are
 left untouched. Houses are never created by an import: a row for a house that
 is not in the registry rejects the whole file.
 
+## Briquette stock
+
+Accountants and admins record deliveries in the "Stock" menu: tonnes and the
+price per tonne. Every role can open the same menu and see, as a plain
+message, what is left grouped by price and the average price of a tonne on
+stock.
+
+- Nothing is stored as a running balance: the stock is computed from the
+  deliveries and the loads recorded by stokers, so a corrected or deleted load
+  is reflected at once and the figures cannot drift apart.
+- Loads consume the stock first-in-first-out (oldest delivery first). Only
+  loads made since the first delivery was entered count.
+- If more was burnt than was ever entered (bookkeeping lags behind), the
+  balance is shown as negative and the next delivery covers it first.
+- The journal of deliveries shows who entered what and when. A wrong entry is
+  cancelled, not erased: it stays in the journal, struck through, and no
+  longer counts.
+
 ## Monthly report
 
 Text summary plus an Excel workbook with two sheets:
 
-- summary: per boiler — kg and fuel cost;
+- summary: per boiler — kg, fuel cost and kg without a price;
 - by day: a grid in the customer's layout — one row per 6-hour slot (00:00,
   06:00, 12:00, 18:00) of every day, one coloured column per boiler, a blank
   row between days and a totals row with live `SUM` formulas. A load is put
@@ -151,9 +169,13 @@ Text summary plus an Excel workbook with two sheets:
 
 ## Fuel cost
 
-The monthly report shows `kg / 1000 * price_per_ton` per boiler, using the
-latest price entered by the accountant. Splitting the cost between premises
-(debts) is deliberately not part of the bot.
+The monthly report prices the fuel by the stock deliveries it was taken from:
+loads, in chronological order, consume deliveries first-in-first-out, so each
+load costs what its delivery cost (a load may straddle two deliveries). Loads
+that no delivery covers — made before the stock was tracked, or beyond
+everything delivered — are listed as "without a price" until a delivery
+arrives. Splitting the cost between premises (debts) is deliberately not part
+of the bot.
 
 ## Updating a server deployment
 
