@@ -5,9 +5,10 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from aiogram import BaseMiddleware
-from aiogram.types import TelegramObject
+from aiogram.types import Message, TelegramObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from . import keyboards, texts
 from .services import app_settings, users
 
 
@@ -65,4 +66,34 @@ class AuthMiddleware(BaseMiddleware):
                 if user is not None:
                     await users.sync_profile(session, user, tg_user.full_name, tg_user.username)
         data["user"] = user
+        return await handler(event, data)
+
+
+class MenuRefreshMiddleware(BaseMiddleware):
+    """Re-sends the main menu when the one a person has is out of date.
+
+    Telegram keeps showing the reply keyboard the bot sent last, so after a
+    release that adds a button, or after a role change, people would not see
+    their new menu until they typed /start. The fingerprint of the menu last
+    sent is stored per user; when it differs from the current one, the fresh
+    keyboard is sent before the message is handled.
+    """
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = data.get("user")
+        if user is not None and isinstance(event, Message) and event.chat.type == "private":
+            current = keyboards.menu_hash(user.role)
+            if user.menu_hash != current:
+                # /start answers with the menu itself: no separate notice needed
+                if not (event.text or "").startswith("/start"):
+                    await event.answer(
+                        texts.MENU_UPDATED, reply_markup=keyboards.main_menu(user.role)
+                    )
+                user.menu_hash = current
+                await data["session"].commit()
         return await handler(event, data)

@@ -22,6 +22,7 @@ _UPGRADES = (
     "ALTER TABLE boilers ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true",
     "ALTER TABLE houses ALTER COLUMN boiler_id DROP NOT NULL",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS username varchar(64)",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS menu_hash varchar(16)",
 )
 
 

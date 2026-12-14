@@ -10,6 +10,7 @@ from openpyxl import load_workbook
 import pytest
 from sqlalchemy import select
 
+from bot import keyboards as kb
 from bot import texts
 from bot.config import load_settings
 from bot.models import (
@@ -176,6 +177,7 @@ async def test_stoker_loads_and_corrections(client, sessionmaker):
 
     # Today's journal: one plain message for any role, deleted loads excluded
     await _add(client, VIEWER, Role.USER, "+380503333333")
+    await client.text(VIEWER, "/start")
     for uid in (VIEWER, STOKER, ADMIN_ID):
         calls = await client.text(uid, texts.BTN_JOURNAL)
         assert [type(c).__name__ for c in calls] == ["SendMessage"]
@@ -217,6 +219,7 @@ async def test_load_norms(client, sessionmaker):
     await client.click(ADMIN_ID, "nm:add:3")
     await client.text(ADMIN_ID, "* * 20 20")
     await _add(client, VIEWER, Role.USER, "+380503333333")
+    await client.text(VIEWER, "/start")
     for uid in (VIEWER, STOKER, ADMIN_ID):
         # At -7 the first row of 2A applies; the "any temperature" row always does
         assert texts_of(await client.text(uid, texts.BTN_NORMS)) == (
@@ -481,7 +484,7 @@ async def test_accounting(client, sessionmaker):
     assert "Котёл 4Б: 5 100.00 грн" in report  # the overrun is priced by the new delivery
     assert "Без цены (не покрыто поставками): 100 кг" in report
     # ... and the stock view agrees: 1 t minus those 100 kg
-    assert "Запасы брикетов: 0.9 т" in texts_of(await client.text(STOKER, texts.BTN_STOCK))
+    assert "Запасы брикетов:\n0.9т - 11000грн" in texts_of(await client.text(STOKER, texts.BTN_STOCK))
 
     # Previous month is empty: text only
     calls = await client.click(ACCOUNTANT, "ac:month:-1")
@@ -960,6 +963,9 @@ async def test_stock(client, sessionmaker):
     await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
     await _add(client, VIEWER, Role.USER, "+380503333333")
 
+    for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
+        await client.text(uid, "/start")
+
     # What was burnt before the stock started to be tracked is not subtracted later
     await client.text(STOKER, "2а-100")
 
@@ -985,7 +991,7 @@ async def test_stock(client, sessionmaker):
     reply = texts_of(await client.text(ACCOUNTANT, "9 500"))
     assert reply == (
         "✅ Внесено: 1.5 т по 9 500 грн\n\n"
-        "Запасы брикетов: 1.5 т\n\n9 500 грн - 1.5 т\n\nСредняя цена тонны: 9 500 грн"
+        "Запасы брикетов:\n1.5т - 9500грн\n\nСредняя цена: 9 500 грн / тонна"
     )
     # The admin adds a second, more expensive batch
     await client.click(ADMIN_ID, "sk:add")
@@ -999,9 +1005,9 @@ async def test_stock(client, sessionmaker):
 
     # A plain user sees the stock grouped by price and the average price of a tonne
     assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
-        "Запасы брикетов: 3.5 т\n\n"
-        "9 500 грн - 1.5 т\n10 200.50 грн - 2 т\n\n"
-        "Средняя цена тонны: 9 900.29 грн"
+        "Запасы брикетов:\n"
+        "1.5т - 9500грн\n2т - 10200.50грн\n\n"
+        "Средняя цена: 9 900.29 грн / тонна"
     )
 
     # Loads consume the oldest batch first
@@ -1009,14 +1015,14 @@ async def test_stock(client, sessionmaker):
         await client.text(STOKER, "2а-100")
     await client.text(STOKER, "4-50")
     assert texts_of(await client.text(STOKER, texts.BTN_STOCK)) == (
-        "Запасы брикетов: 3.15 т\n\n"
-        "9 500 грн - 1.15 т\n10 200.50 грн - 2 т\n\n"
-        "Средняя цена тонны: 9 944.76 грн"
+        "Запасы брикетов:\n"
+        "1.15т - 9500грн\n2т - 10200.50грн\n\n"
+        "Средняя цена: 9 944.76 грн / тонна"
     )
     # A corrected or deleted load changes the stock accordingly
     last = (await _all(sessionmaker, Load))[-1]
     await client.click(STOKER, f"ld:dd:{last.id}")
-    assert "Запасы брикетов: 3.2 т" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))
+    assert "1.2т - 9500грн\n2т - 10200.50грн" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))
 
     # The journal: who entered what; a wrong entry is cancelled, not erased
     calls = await client.click(ACCOUNTANT, "sk:log")
@@ -1029,7 +1035,7 @@ async def test_stock(client, sessionmaker):
     assert _data(calls) == [f"sk:d:{rows[1].id}", f"sk:d:{rows[0].id}"]
     calls = await client.click(ACCOUNTANT, f"sk:d:{rows[0].id}")
     assert "Отменить пополнение" in texts_of(calls) and _data(calls) == [f"sk:dd:{rows[0].id}", "sk:back"]
-    assert "Запасы брикетов: 3.2 т" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))  # only asked so far
+    assert "1.2т - 9500грн" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))  # only asked so far
     assert _data(await client.click(ACCOUNTANT, "sk:back")) == [f"sk:d:{rows[1].id}", f"sk:d:{rows[0].id}"]
     calls = await client.click(ACCOUNTANT, f"sk:dd:{rows[0].id}")
     assert "<s>" in texts_of(calls) and "отменено" in texts_of(calls)
@@ -1039,7 +1045,7 @@ async def test_stock(client, sessionmaker):
     assert cancelled.is_deleted and cancelled.remover.tg_id == ACCOUNTANT and cancelled.deleted_at
     # Now the 2 t batch is the only one and the 300 kg burnt come out of it
     assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
-        "Запасы брикетов: 1.7 т\n\n10 200.50 грн - 1.7 т\n\nСредняя цена тонны: 10 200.50 грн"
+        "Запасы брикетов:\n1.7т - 10200.50грн\n\nСредняя цена: 10 200.50 грн / тонна"
     )
 
     # Burning more than was ever entered shows a negative balance
@@ -1049,15 +1055,61 @@ async def test_stock(client, sessionmaker):
     await client.text(ADMIN_ID, "9000")
     await client.text(STOKER, "4б-100")
     assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
-        "Запасы брикетов: −0.05 т"
+        "Запасы брикетов: −0.05т"
     )
     # A new delivery first covers the negative balance
     await client.click(ADMIN_ID, "sk:add")
     await client.text(ADMIN_ID, "1")
     await client.text(ADMIN_ID, "9000")
-    assert "Запасы брикетов: 0.95 т\n\n9 000 грн - 0.95 т" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))
+    assert "Запасы брикетов:\n0.95т - 9000грн" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))
 
     # A menu button pressed mid-entry is not taken for a number
     await client.click(ACCOUNTANT, "sk:add")
     assert "Запасы брикетов" in texts_of(await client.text(ACCOUNTANT, texts.BTN_STOCK))
     assert len(await _all(sessionmaker, StockDelivery)) == 4
+
+
+async def test_menu_refreshes_itself(client, sessionmaker):
+    """People get new buttons and the menu of a new role without typing /start."""
+    def notices(calls):
+        return [c for c in calls if getattr(c, "text", None) == texts.MENU_UPDATED]
+
+    async def stored(uid):
+        return next(u.menu_hash for u in await _all(sessionmaker, User) if u.tg_id == uid)
+
+    await _add(client, STOKER, Role.STOKER)
+
+    # Never had a menu: the first message brings it, then the message is handled as usual
+    calls = await client.text(STOKER, "2а-40")
+    assert len(notices(calls)) == 1 and texts.BTN_LOAD in menu_of(calls)
+    assert "✅" in texts_of(calls) and len(await _all(sessionmaker, Load)) == 1
+    # Up to date now: nothing extra on later messages
+    assert notices(await client.text(STOKER, "2а-40")) == []
+    assert notices(await client.text(STOKER, texts.BTN_JOURNAL)) == []
+
+    # /start already answers with the menu: no separate notice, but it counts as delivered
+    assert notices(await client.text(ADMIN_ID, "/start")) == []
+    assert notices(await client.text(ADMIN_ID, texts.BTN_STOCK)) == []
+
+    # A role change gives the person their new menu on the next message
+    stoker = next(u for u in await _all(sessionmaker, User) if u.tg_id == STOKER)
+    await client.click(ADMIN_ID, f"us:role:{stoker.id}:accountant")
+    calls = await client.text(STOKER, texts.BTN_JOURNAL)
+    assert len(notices(calls)) == 1
+    assert texts.BTN_REPORTS in menu_of(calls) and texts.BTN_LOAD not in menu_of(calls)
+    assert notices(await client.text(STOKER, texts.BTN_JOURNAL)) == []
+
+    # A release that changes the menu: the stored fingerprint no longer matches
+    assert await stored(ADMIN_ID) == kb.menu_hash("admin") != kb.menu_hash("user")
+    async with sessionmaker() as session:
+        from sqlalchemy import update
+        await session.execute(update(User).values(menu_hash="outdated"))
+        await session.commit()
+    calls = await client.text(ADMIN_ID, texts.BTN_STOCK)
+    assert len(notices(calls)) == 1 and set(menu_of(calls)) == set(texts.MENU_BUTTONS)
+    assert _data(calls) == ["sk:add", "sk:log"]  # the admin has the stock menu with its buttons
+    assert notices(await client.text(ADMIN_ID, texts.BTN_STOCK)) == []
+
+    # Inline buttons do not trigger it; strangers get nothing
+    assert notices(await client.click(STOKER, "st:s:today:all")) == []
+    assert notices(await client.text(STRANGER, "hello")) == []

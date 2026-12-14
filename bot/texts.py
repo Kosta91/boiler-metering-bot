@@ -220,6 +220,7 @@ PHONE_NOT_FOUND = (
 )
 FOREIGN_CONTACT = "Отправьте, пожалуйста, собственный номер кнопкой ниже."
 CANCELLED = "Ввод отменён."
+MENU_UPDATED = "Меню обновлено."
 UNKNOWN = "Не понял сообщение. Воспользуйтесь меню ниже или командой /help."
 FORBIDDEN = "Недостаточно прав."
 YOUR_ID = "Ваш Telegram ID: <code>{tg_id}</code>"
@@ -527,17 +528,29 @@ def fmt_price(value: Decimal) -> str:
     return (text[:-3] if text.endswith(".00") else text) + " грн"
 
 
+def _compact_tonnes(value: Decimal) -> str:
+    return f"{value:.3f}".rstrip("0").rstrip(".").replace("-", "−") + "т"
+
+
+def _compact_price(value: Decimal) -> str:
+    text = f"{value:.2f}"
+    return (text[:-3] if text.endswith(".00") else text) + "грн"
+
+
 def stock_summary(summary) -> str:
-    """What is left on stock, grouped by price, and the average price of a tonne."""
+    """What is left on stock: one "tonnes - price" line per price, then the average.
+
+    The layout was given by the customer. With nothing left (or a negative
+    balance, when more was burnt than entered) only the balance is shown.
+    """
     if not summary.tracked:
         return STOCK_EMPTY
-    # More burnt than entered (the bookkeeping lags behind): a negative balance
-    balance = summary.total_tonnes - summary.shortage_tonnes
-    lines = [f"Запасы брикетов: {fmt_tonnes(balance)}"]
-    if summary.groups:
-        lines.append("")
-        lines += [f"{fmt_price(price)} - {fmt_tonnes(tonnes)}" for price, tonnes in summary.groups]
-        lines += ["", f"Средняя цена тонны: {fmt_price(summary.average_price)}"]
+    if not summary.groups:
+        balance = summary.total_tonnes - summary.shortage_tonnes
+        return f"Запасы брикетов: {_compact_tonnes(balance)}"
+    lines = ["Запасы брикетов:"]
+    lines += [f"{_compact_tonnes(tonnes)} - {_compact_price(price)}" for price, tonnes in summary.groups]
+    lines += ["", f"Средняя цена: {fmt_price(summary.average_price)} / тонна"]
     return "\n".join(lines)
 
 
@@ -795,7 +808,7 @@ def user_deactivated(user: User) -> str:
     return f"🚫 {user_name(user)} отключён."
 
 
-ROLE_GRANTED_NOTICE = "Вам открыт доступ к боту учёта брикетов. Роль: {role}. Нажмите /start."
+ROLE_GRANTED_NOTICE = "Вам открыт доступ к боту учёта брикетов. Роль: {role}. Напишите боту любое сообщение — меню обновится."
 
 
 # --- premises ----------------------------------------------------------------

@@ -366,3 +366,13 @@ def test_loads_are_priced_by_the_earliest_deliveries():
     assert stock.price_loads(batches + [(Decimal("11000"), Decimal("1"))], loads)[-1] == (Decimal("550"), 0)
     assert stock.price_loads([], [Decimal("40")]) == [(Decimal("0"), Decimal("40"))]
     assert stock.price_loads(batches, []) == []
+
+
+def test_stock_message_layout():
+    two = stock.summarize([(Decimal("11300"), Decimal("20")), (Decimal("12300"), Decimal("20"))], Decimal(0))
+    assert texts.stock_summary(two) == (
+        "Запасы брикетов:\n20т - 11300грн\n20т - 12300грн\n\nСредняя цена: 11 800 грн / тонна"
+    )
+    used_up = stock.summarize([(Decimal("11300"), Decimal("1"))], Decimal("1000"))
+    assert texts.stock_summary(used_up) == "Запасы брикетов: 0т"
+    assert texts.stock_summary(stock.summarize([], Decimal(0))) == texts.STOCK_EMPTY

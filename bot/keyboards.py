@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -42,6 +43,12 @@ def main_menu(role: str) -> ReplyKeyboardMarkup:
         keyboard=[[KeyboardButton(text=t) for t in row] for row in rows],
         resize_keyboard=True,
     )
+
+
+def menu_hash(role: str) -> str:
+    """Fingerprint of the main menu of a role: changes whenever its buttons do."""
+    layout = "\n".join("|".join(button.text for button in row) for row in main_menu(role).keyboard)
+    return hashlib.sha1(layout.encode()).hexdigest()[:12]
 
 
 def share_phone() -> ReplyKeyboardMarkup:

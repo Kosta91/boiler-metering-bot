@@ -90,6 +90,8 @@ class User(Base):
     # Public @username from the Telegram profile, without "@"; NULL if not set
     username: Mapped[str | None] = mapped_column(String(64))
     role: Mapped[str] = mapped_column(String(16), default=Role.USER.value)
+    # Fingerprint of the main menu last sent to this person (see MenuRefreshMiddleware)
+    menu_hash: Mapped[str | None] = mapped_column(String(16))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

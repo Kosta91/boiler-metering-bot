@@ -16,7 +16,7 @@ from . import texts
 from .config import Settings, load_settings
 from .db import init_db, make_engine, upgrade_data
 from .handlers import build_router
-from .middlewares import AuthMiddleware, DbSessionMiddleware
+from .middlewares import AuthMiddleware, DbSessionMiddleware, MenuRefreshMiddleware
 from .weather import WeatherClient
 
 
@@ -35,6 +35,7 @@ def build_dispatcher(
     dispatcher["weather"] = weather
     dispatcher.update.outer_middleware(DbSessionMiddleware(sessionmaker))
     dispatcher.update.outer_middleware(AuthMiddleware(settings.admins, settings.open_access))
+    dispatcher.message.middleware(MenuRefreshMiddleware())
     dispatcher.include_router(build_router())
     return dispatcher
 
