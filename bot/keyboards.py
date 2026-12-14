@@ -29,16 +29,20 @@ def _inline(rows: list[list[tuple[str, str]]]) -> InlineKeyboardMarkup:
 
 
 def main_menu(role: str) -> ReplyKeyboardMarkup:
-    rows: list[list[str]] = []
-    if role in (Role.ADMIN.value, Role.STOKER.value):
-        rows.append([texts.BTN_LOAD, texts.BTN_FIX])
-    rows.append([texts.BTN_JOURNAL, texts.BTN_STATS])
-    if role in (Role.ADMIN.value, Role.ACCOUNTANT.value):
-        rows.append([texts.BTN_REPORTS, texts.BTN_PREMISES])
-    if role == Role.ADMIN.value:
-        rows.append([texts.BTN_MANAGE])
-    rows.append([texts.BTN_STOCK, texts.BTN_TEMP])
-    rows.append([texts.BTN_NORMS, texts.BTN_HELP])
+    staff = role == Role.ADMIN.value
+    buttons: list[str] = []
+    if staff or role == Role.STOKER.value:
+        buttons.append(texts.BTN_LOAD)
+    buttons.append(texts.BTN_NORMS)
+    if staff or role == Role.STOKER.value:
+        buttons.append(texts.BTN_FIX)
+    buttons += [texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK]
+    if staff or role == Role.ACCOUNTANT.value:
+        buttons += [texts.BTN_REPORTS, texts.BTN_PREMISES]
+    if staff:
+        buttons.append(texts.BTN_MANAGE)
+    buttons.append(texts.BTN_HELP)
+    rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=t) for t in row] for row in rows],
         resize_keyboard=True,

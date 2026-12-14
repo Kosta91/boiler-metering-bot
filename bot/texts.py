@@ -27,13 +27,12 @@ BTN_REPORTS = "📑 Отчёты"
 BTN_PREMISES = "🏠 Помещения"
 BTN_MANAGE = "⚙️ Управление"
 BTN_STOCK = "📦 Запасы"
-BTN_TEMP = "🌡 Температура"
 BTN_NORMS = "📏 Нормы"
 BTN_HELP = "ℹ️ Помощь"
 BTN_SHARE_PHONE = "📱 Отправить мой номер"
 
 MENU_BUTTONS = frozenset(
-    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_STATS, BTN_REPORTS, BTN_PREMISES, BTN_MANAGE, BTN_STOCK, BTN_TEMP, BTN_NORMS, BTN_HELP}
+    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_STATS, BTN_REPORTS, BTN_PREMISES, BTN_MANAGE, BTN_STOCK, BTN_NORMS, BTN_HELP}
 )
 
 # --- inline buttons ----------------------------------------------------------
@@ -247,9 +246,6 @@ def help_text(role: str, boilers: list[str]) -> str:
         "<b>Запасы</b>",
         "«" + BTN_STOCK + "» — сколько брикетов осталось на складе, по ценам, и средняя цена тонны.",
         "",
-        "<b>Температура</b>",
-        "«" + BTN_TEMP + "» — текущая температура на улице.",
-        "",
         "<b>Нормы</b>",
         "«" + BTN_NORMS + "» — рекомендуемая загрузка каждого котла по температуре.",
         "",
@@ -420,9 +416,11 @@ def norms_overview(
     """Read-only norms of every boiler; boilers without norms are omitted.
 
     The first line is the temperature outside; rows whose ids are in
-    current_ids (the ones that apply at that temperature) are marked.
+    current_ids (the ones that apply at that temperature) are marked. The upper
+    bound of a range is the night load: it gets an asterisk and a footnote.
     """
     blocks = []
+    starred = False
     for boiler, norms in tables:
         if not norms:
             continue
@@ -431,16 +429,20 @@ def norms_overview(
             if norm.kg_min == norm.kg_max:
                 kg = f"{fmt_num(norm.kg_min)}кг"
             else:
-                kg = f"{fmt_num(norm.kg_min)}–{fmt_num(norm.kg_max)}кг"
+                kg = f"{fmt_num(norm.kg_min)}–{fmt_num(norm.kg_max)}*кг"
+                starred = True
             line = f"{norm_range(norm)} - {kg}"
             lines.append(f"<b>{line} ✅</b>" if norm.id in current_ids else line)
         blocks.append("\n".join(lines))
     if not blocks:
         return NORMS_EMPTY
+    if starred:
+        blocks.append(NORMS_NIGHT_NOTE)
     return "\n\n".join([current_temp(temp), *blocks])
 
 
 NORMS_EMPTY = "Нормы загрузки не заданы."
+NORMS_NIGHT_NOTE = "* - ночная загрузка"
 
 
 def current_temp(value: float | None) -> str:

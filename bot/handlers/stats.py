@@ -54,12 +54,6 @@ async def day_journal(
     )
 
 
-@router.message(F.text == texts.BTN_TEMP)
-async def current_temperature(message: Message, state: FSMContext, weather: WeatherClient) -> None:
-    await state.clear()
-    await message.answer(texts.current_temp(await weather.current_temp()))
-
-
 @router.message(F.text == texts.BTN_NORMS)
 async def norms_overview(
     message: Message, state: FSMContext, session: AsyncSession, weather: WeatherClient

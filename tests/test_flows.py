@@ -53,28 +53,17 @@ async def test_access_and_menus(client, sessionmaker):
     await _add(client, VIEWER, Role.USER, "+380503333333")
 
     assert set(menu_of(await client.text(STOKER, "/start"))) == {
-        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_NORMS, texts.BTN_HELP
     }
     assert set(menu_of(await client.text(ACCOUNTANT, "/start"))) == {
-        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_STOCK, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_STOCK, texts.BTN_NORMS, texts.BTN_HELP
     }
-    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP}
+    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_NORMS, texts.BTN_HELP}
 
     # The daily journal is available to every role, even on an empty day
     for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
         assert texts_of(await client.text(uid, texts.BTN_JOURNAL)) == texts.JOURNAL_DAY_EMPTY
     assert texts.BTN_JOURNAL not in menu_of(await client.text(STRANGER, texts.BTN_JOURNAL))
-
-    # Current outdoor temperature: a plain one-line answer for every role
-    for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
-        assert texts_of(await client.text(uid, texts.BTN_TEMP)) == "Сейчас на улице −3.5°C"
-    client.weather.temp = 0.4
-    assert texts_of(await client.text(VIEWER, texts.BTN_TEMP)) == "Сейчас на улице +0.4°C"
-    client.weather.temp = None
-    assert "Не удалось" in texts_of(await client.text(VIEWER, texts.BTN_TEMP))
-    client.weather.temp = -3.5
-    assert texts.BTN_TEMP not in menu_of(await client.text(STRANGER, texts.BTN_TEMP))
-    assert "°C" not in texts_of(await client.text(STRANGER, texts.BTN_TEMP))
 
     # Norms are readable by every role (editing stays with the admin)
     for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
@@ -224,14 +213,15 @@ async def test_load_norms(client, sessionmaker):
         # At -7 the first row of 2A applies; the "any temperature" row always does
         assert texts_of(await client.text(uid, texts.BTN_NORMS)) == (
             "Сейчас на улице −7.0°C\n\n"
-            "Котел 2а:\n<b>−10…−6°C - 30–40кг ✅</b>\n−5°C и выше - 20–30кг\n\n"
-            "Котел 4б:\n<b>при любой температуре - 20кг ✅</b>"
+            "Котел 2а:\n<b>−10…−6°C - 30–40*кг ✅</b>\n−5°C и выше - 20–30*кг\n\n"
+            "Котел 4б:\n<b>при любой температуре - 20кг ✅</b>\n\n"
+            "* - ночная загрузка"
         )
     # The highlight follows the temperature; uncovered or unknown temperature highlights nothing
     client.weather.temp = -5.0
     shown = texts_of(await client.text(VIEWER, texts.BTN_NORMS))
     assert shown.startswith("Сейчас на улице −5.0°C\n\nКотел 2а:")
-    assert "−10…−6°C - 30–40кг\n<b>−5°C и выше - 20–30кг ✅</b>" in shown
+    assert "−10…−6°C - 30–40*кг\n<b>−5°C и выше - 20–30*кг ✅</b>" in shown
     client.weather.temp = -20.0
     assert texts_of(await client.text(VIEWER, texts.BTN_NORMS)).count("✅") == 1  # only the catch-all row of 4Б
     client.weather.temp = None
@@ -864,7 +854,7 @@ async def test_open_access(client, sessionmaker):
     client.usernames[STRANGER] = "neighbour"
     calls = await client.text(STRANGER, "/start")
     assert set(menu_of(calls)) == {
-        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_NORMS, texts.BTN_HELP
     }
     stranger = await user(STRANGER)
     assert (stranger.role, stranger.full_name, stranger.username) == ("user", "Сосед", "neighbour")

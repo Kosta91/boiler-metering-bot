@@ -43,7 +43,7 @@ an admin and use "Management" to add boilers, houses, load norms and users.
 | admin | everything below + the "Management" menu: boilers, houses, recommended load table, users and roles |
 | accountant | monthly consumption report (fuel cost by stock prices), stock deliveries and their journal, edit journal, premises (add / list / edit), everything a user can |
 | stoker | enter loads, correct/delete own loads, everything a user can |
-| user | today's load journal as a plain message; briquette stock by price and the average price; current temperature; load norms; statistics per boiler or total, for today / month / custom period |
+| user | today's load journal as a plain message; briquette stock by price and the average price; load norms with the current temperature (the upper bound of a range is the night load); statistics per boiler or total, for today / month / custom period |
 
 Reports for the accountant are Excel workbooks (`.xlsx`, also opens in Google
 Sheets) accompanied by a short text summary. Quick views (today's journal,
