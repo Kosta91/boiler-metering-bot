@@ -732,3 +732,35 @@ async def test_adding_a_user_by_telegram_id(client, sessionmaker):
     await client.text(ADMIN_ID, "/cancel")
     assert texts.CONTACT_EXPIRED in texts_of(await client.click(ADMIN_ID, "us:new:stoker"))
     assert len(await _all(sessionmaker, User)) == 3
+
+
+async def test_username_stands_in_for_a_missing_name(client, sessionmaker):
+    hidden = 6001
+    # Added by id; the profile "name" is an invisible filler, but there is a @username
+    client.transport.profiles[hidden] = "\u3164"
+    client.transport.profile_usernames[hidden] = "night_stoker"
+    await client.click(ADMIN_ID, "us:addid")
+    await client.text(ADMIN_ID, str(hidden))
+    assert "@night_stoker" in texts_of(await client.click(ADMIN_ID, "us:new:stoker"))
+    user = next(u for u in await _all(sessionmaker, User) if u.tg_id == hidden)
+    assert (user.full_name, user.username) == ("", "night_stoker")
+    labels = [label for label, _ in buttons_of(await client.click(ADMIN_ID, "us:list"))]
+    assert any(label.startswith("@night_stoker — ") for label in labels)
+
+    # The same when the person writes with such a name: the nick is shown and linked
+    client.names[hidden] = "\u200b \u3164"
+    client.usernames[hidden] = "night_stoker"
+    await client.text(hidden, "4-20")
+    assert '(<a href="https://t.me/night_stoker">@night_stoker</a>)' in texts_of(
+        await client.text(hidden, texts.BTN_JOURNAL)
+    )
+    # A readable name wins as soon as it appears, and a later blank one does not erase it
+    client.names[hidden] = "Микола"
+    assert ">Микола</a>)" in texts_of(await client.text(hidden, texts.BTN_JOURNAL))
+    client.names[hidden] = "\u3164"
+    assert ">Микола</a>)" in texts_of(await client.text(hidden, texts.BTN_JOURNAL))
+
+    # Neither name nor nick (never opened the bot, no profile available): the id is shown
+    await client.click(ADMIN_ID, "us:addid")
+    await client.text(ADMIN_ID, "6002")
+    assert "6002" in texts_of(await client.click(ADMIN_ID, "us:new:user"))

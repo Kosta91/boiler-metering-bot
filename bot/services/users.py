@@ -7,6 +7,7 @@ import re
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import texts
 from ..models import Role, User
 
 
@@ -40,6 +41,8 @@ async def sync_profile(
 ) -> None:
     """Keep the stored name and @username equal to the person's Telegram profile."""
     name = (telegram_name or "").strip()[:MAX_NAME_LENGTH]
+    if texts.is_blank(name):
+        name = ""
     username = (username or "").lstrip("@")[:64] or None
     changed = False
     if name and user.full_name != name:

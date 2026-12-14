@@ -8,6 +8,7 @@ To translate the bot, edit this file only.
 from __future__ import annotations
 
 import math
+import unicodedata
 from datetime import date, datetime
 from decimal import Decimal
 from html import escape
@@ -151,8 +152,29 @@ def fmt_period(period: Period) -> str:
     return f"{fmt_day(period.first_day)} – {fmt_day(period.last_day)}"
 
 
+# Characters people use to make a Telegram name look empty
+_BLANK_CHARS = {"\u3164", "\u115f", "\u1160", "\u2800", "\uffa0"}
+
+
+def is_blank(text: str | None) -> bool:
+    """True if the text has no visible characters (spaces, zero-width, fillers)."""
+    return not any(
+        ch not in _BLANK_CHARS and unicodedata.category(ch)[0] not in ("Z", "C")
+        for ch in text or ""
+    )
+
+
+def display_name(user: User) -> str:
+    """Name to show: profile name, else @username, else phone, else Telegram id."""
+    if not is_blank(user.full_name):
+        return user.full_name.strip()
+    if user.username:
+        return f"@{user.username}"
+    return user.phone or str(user.tg_id or user.id)
+
+
 def user_name(user: User) -> str:
-    return escape(user.full_name or user.phone or str(user.tg_id or user.id))
+    return escape(display_name(user))
 
 
 # --- common ------------------------------------------------------------------
@@ -632,7 +654,7 @@ USER_NOT_FOUND = "Пользователь не найден."
 
 def user_line(user: User) -> str:
     mark = "" if user.is_active else "🚫 "
-    return f"{mark}{user.full_name or user.phone or user.tg_id} — {ROLE_LABELS[user.role]}"
+    return f"{mark}{display_name(user)} — {ROLE_LABELS[user.role]}"
 
 
 def ask_role(name: str, phone: str | None, has_tg: bool) -> str:
