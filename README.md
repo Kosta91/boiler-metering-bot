@@ -19,6 +19,20 @@ docker compose logs -f bot
 `ADMINS` is a `;`-separated list of Telegram user ids. An admin can find the
 id by sending `/id` to the bot.
 
+Settings in `.env` (see `.env.example` for the full list):
+
+| Variable | Meaning |
+|----------|---------|
+| `BOT_TOKEN` | bot token from @BotFather |
+| `ADMINS` | Telegram ids of administrators, separated by `;` |
+| `POSTGRES_*` | database name, user, password, host, port |
+| `BOT_TZ` | time zone for "today", months and displayed times (default `Europe/Kyiv`) |
+| `WEATHER_LAT`, `WEATHER_LON` | coordinates the outdoor temperature is requested for (default: Kyiv) |
+| `MAX_LOAD_KG` | hard limit of a single load, kg (default 100) |
+| `OPEN_ACCESS` | initial state of the open-access switch (default `true`) |
+
+Apply a change with `docker compose up -d`.
+
 The schema is created on start-up. The database starts empty: open the bot as
 an admin and use "Management" to add boilers, houses, load norms and users.
 

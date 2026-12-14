@@ -76,7 +76,7 @@ async def norms_overview(
         match = await norms.find(session, boiler.id, temp)
         if match is not None:
             current.add(match.id)
-    await message.answer(texts.norms_overview(tables, frozenset(current)))
+    await message.answer(texts.norms_overview(tables, temp, frozenset(current)))
 
 
 @router.message(F.text == texts.BTN_STATS)
