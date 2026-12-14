@@ -214,11 +214,30 @@ async def norm_entered(message: Message, state: FSMContext, session: AsyncSessio
     await _show_norms(message, session, data["boiler_id"], edit=False)
 
 
-@router.callback_query(F.data.startswith("nm:del:"))
-async def norm_delete(callback: CallbackQuery, session: AsyncSession) -> None:
+async def _norm(callback: CallbackQuery, session: AsyncSession):
     norm = await norms.get(session, int(callback.data.split(":")[2]))
     if norm is None:
         await callback.answer(texts.NORM_NOT_FOUND, show_alert=True)
+    return norm
+
+
+@router.callback_query(F.data.startswith("nm:del:"))
+async def norm_delete_ask(callback: CallbackQuery, session: AsyncSession) -> None:
+    """Tapping a row only asks; the row is removed after an explicit confirmation."""
+    norm = await _norm(callback, session)
+    if norm is None:
+        return
+    boiler = await registry.get_boiler(session, norm.boiler_id)
+    await callback.message.edit_text(
+        texts.confirm_norm_delete(boiler, norm), reply_markup=kb.norm_confirm_delete(norm)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("nm:dd:"))
+async def norm_delete(callback: CallbackQuery, session: AsyncSession) -> None:
+    norm = await _norm(callback, session)
+    if norm is None:
         return
     boiler_id = norm.boiler_id
     await norms.delete(session, norm)

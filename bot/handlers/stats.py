@@ -16,7 +16,8 @@ from .. import periods, texts
 from ..config import Settings
 from ..filters import ANY_ROLE, PLAIN_TEXT, RoleFilter
 from ..periods import Period
-from ..services import registry, stats
+from ..services import norms, registry, stats
+from ..weather import WeatherClient
 
 router = Router(name="stats")
 router.message.filter(RoleFilter(*ANY_ROLE))
@@ -51,6 +52,23 @@ async def day_journal(
             settings.tz,
         )
     )
+
+
+@router.message(F.text == texts.BTN_TEMP)
+async def current_temperature(message: Message, state: FSMContext, weather: WeatherClient) -> None:
+    await state.clear()
+    await message.answer(texts.current_temp(await weather.current_temp()))
+
+
+@router.message(F.text == texts.BTN_NORMS)
+async def norms_overview(message: Message, state: FSMContext, session: AsyncSession) -> None:
+    """Read-only norms for every role; editing is in the admin's management menu."""
+    await state.clear()
+    tables = [
+        (boiler, await norms.list_for_boiler(session, boiler.id))
+        for boiler in await registry.list_boilers(session)
+    ]
+    await message.answer(texts.norms_overview(tables))
 
 
 @router.message(F.text == texts.BTN_STATS)

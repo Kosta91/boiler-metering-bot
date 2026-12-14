@@ -49,17 +49,33 @@ async def test_access_and_menus(client, sessionmaker):
     await _add(client, VIEWER, Role.USER, "+380503333333")
 
     assert set(menu_of(await client.text(STOKER, "/start"))) == {
-        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_HELP
+        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
     }
     assert set(menu_of(await client.text(ACCOUNTANT, "/start"))) == {
-        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_HELP
+        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP
     }
-    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_HELP}
+    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP}
 
     # The daily journal is available to every role, even on an empty day
     for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
         assert texts_of(await client.text(uid, texts.BTN_JOURNAL)) == texts.JOURNAL_DAY_EMPTY
     assert texts.BTN_JOURNAL not in menu_of(await client.text(STRANGER, texts.BTN_JOURNAL))
+
+    # Current outdoor temperature: a plain one-line answer for every role
+    for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
+        assert texts_of(await client.text(uid, texts.BTN_TEMP)) == "Сейчас на улице −3.5°C"
+    client.weather.temp = 0.4
+    assert texts_of(await client.text(VIEWER, texts.BTN_TEMP)) == "Сейчас на улице +0.4°C"
+    client.weather.temp = None
+    assert "Не удалось" in texts_of(await client.text(VIEWER, texts.BTN_TEMP))
+    client.weather.temp = -3.5
+    assert texts.BTN_TEMP not in menu_of(await client.text(STRANGER, texts.BTN_TEMP))
+    assert "°C" not in texts_of(await client.text(STRANGER, texts.BTN_TEMP))
+
+    # Norms are readable by every role (editing stays with the admin)
+    for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
+        assert texts_of(await client.text(uid, texts.BTN_NORMS)) == texts.NORMS_EMPTY
+    assert texts.NORMS_EMPTY not in texts_of(await client.text(STRANGER, texts.BTN_NORMS))
 
     # Every role can view the consumption summary
     for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
@@ -193,6 +209,19 @@ async def test_load_norms(client, sessionmaker):
     ]
     before = len(await _all(sessionmaker, Load))
 
+    # Everybody can read the table; boilers without norms are not listed
+    await client.click(ADMIN_ID, "nm:add:3")
+    await client.text(ADMIN_ID, "* * 20 20")
+    await _add(client, VIEWER, Role.USER, "+380503333333")
+    for uid in (VIEWER, STOKER, ADMIN_ID):
+        assert texts_of(await client.text(uid, texts.BTN_NORMS)) == (
+            "Котел 2а:\n−10…−6°C - 30–40кг\n−5°C и выше - 20–30кг\n\n"
+            "Котел 4б:\nпри любой температуре - 20кг"
+        )
+    assert texts.FORBIDDEN in texts_of(await client.click(VIEWER, "nm:add:1"))
+    assert texts.FORBIDDEN in texts_of(await client.click(STOKER, f"nm:del:{rows[0].id}"))
+    assert len(await _all(sessionmaker, LoadNorm)) == 3
+
     # Within the recommended range: saved at once
     assert "✅" in texts_of(await client.text(STOKER, "2а-35"))
     # Outside: the bot asks, nothing is stored until confirmed
@@ -227,8 +256,17 @@ async def test_load_norms(client, sessionmaker):
 
     # Deleting a row switches the check off again
     client.weather.temp = -7.0
-    await client.click(ADMIN_ID, f"nm:del:{rows[0].id}")
-    assert len(await _all(sessionmaker, LoadNorm)) == 1
+    # Tapping a row asks first; cancelling keeps it
+    calls = await client.click(ADMIN_ID, f"nm:del:{rows[0].id}")
+    assert "Удалить норму? Котёл 2А: −10…−6°C — 30–40 кг" in texts_of(calls)
+    assert _data(calls) == [f"nm:dd:{rows[0].id}", "nm:b:1"]
+    assert len(await _all(sessionmaker, LoadNorm)) == 3
+    assert "30–40" in texts_of(await client.click(ADMIN_ID, "nm:b:1"))
+    assert "⚠" in texts_of(await client.text(STOKER, "2а-100"))
+    assert texts.FORBIDDEN in texts_of(await client.click(STOKER, f"nm:dd:{rows[0].id}"))
+    await client.click(ADMIN_ID, f"nm:dd:{rows[0].id}")
+    assert texts.NORM_NOT_FOUND in texts_of(await client.click(ADMIN_ID, f"nm:dd:{rows[0].id}"))
+    assert len(await _all(sessionmaker, LoadNorm)) == 2
     assert "✅" in texts_of(await client.text(STOKER, "2а-100"))
 
 

@@ -25,11 +25,13 @@ BTN_STATS = "📊 Статистика"
 BTN_REPORTS = "📑 Отчёты"
 BTN_PREMISES = "🏠 Помещения"
 BTN_MANAGE = "⚙️ Управление"
+BTN_TEMP = "🌡 Температура"
+BTN_NORMS = "📏 Нормы"
 BTN_HELP = "ℹ️ Помощь"
 BTN_SHARE_PHONE = "📱 Отправить мой номер"
 
 MENU_BUTTONS = frozenset(
-    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_STATS, BTN_REPORTS, BTN_PREMISES, BTN_MANAGE, BTN_HELP}
+    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_STATS, BTN_REPORTS, BTN_PREMISES, BTN_MANAGE, BTN_TEMP, BTN_NORMS, BTN_HELP}
 )
 
 # --- inline buttons ----------------------------------------------------------
@@ -199,6 +201,12 @@ def help_text(role: str, boilers: list[str]) -> str:
         "<b>Журнал за сегодня</b>",
         "«" + BTN_JOURNAL + "» — когда и сколько загружено в каждый котёл сегодня, одним сообщением.",
         "",
+        "<b>Температура</b>",
+        "«" + BTN_TEMP + "» — текущая температура на улице.",
+        "",
+        "<b>Нормы</b>",
+        "«" + BTN_NORMS + "» — рекомендуемая загрузка каждого котла по температуре.",
+        "",
         "<b>Статистика</b>",
         "«" + BTN_STATS + "» — расход по котлам за день, месяц или произвольный период.",
     ]
@@ -346,6 +354,32 @@ def load_updated(load: Load, old_kg: Decimal) -> str:
 
 def load_deleted(load_id: int) -> str:
     return f"🗑 Запись №{load_id} удалена."
+
+
+def norms_overview(tables: list[tuple[Boiler, list[LoadNorm]]]) -> str:
+    """Read-only norms of every boiler; boilers without norms are omitted."""
+    blocks = []
+    for boiler, norms in tables:
+        if not norms:
+            continue
+        lines = [f"Котел {boiler.code.lower()}:"]
+        for norm in norms:
+            if norm.kg_min == norm.kg_max:
+                kg = f"{fmt_num(norm.kg_min)}кг"
+            else:
+                kg = f"{fmt_num(norm.kg_min)}–{fmt_num(norm.kg_max)}кг"
+            lines.append(f"{norm_range(norm)} - {kg}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) or NORMS_EMPTY
+
+
+NORMS_EMPTY = "Нормы загрузки не заданы."
+
+
+def current_temp(value: float | None) -> str:
+    if value is None:
+        return "Не удалось получить температуру, попробуйте позже."
+    return f"Сейчас на улице {fmt_temp(value)}"
 
 
 # --- statistics --------------------------------------------------------------
@@ -729,6 +763,11 @@ def norms_table(boiler: Boiler, norms: list[LoadNorm]) -> str:
     if norms:
         lines += ["", "Чтобы изменить диапазон, удалите его и добавьте заново."]
     return "\n".join(lines)
+
+
+def confirm_norm_delete(boiler: Boiler | None, norm: LoadNorm) -> str:
+    name = f"Котёл {boiler.code}: " if boiler is not None else ""
+    return f"Удалить норму? {name}{norm_range(norm)} — {norm_kg(norm)}"
 
 
 def norm_button(norm: LoadNorm) -> str:

@@ -36,7 +36,7 @@ def main_menu(role: str) -> ReplyKeyboardMarkup:
         rows.append([texts.BTN_REPORTS, texts.BTN_PREMISES])
     if role == Role.ADMIN.value:
         rows.append([texts.BTN_MANAGE])
-    rows.append([texts.BTN_HELP])
+    rows.append([texts.BTN_TEMP, texts.BTN_NORMS, texts.BTN_HELP])
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=t) for t in row] for row in rows],
         resize_keyboard=True,
@@ -195,6 +195,12 @@ def norms_table(boiler: Boiler, norms: list[LoadNorm]) -> InlineKeyboardMarkup:
     rows.append([(texts.IB_ADD_NORM, f"nm:add:{boiler.id}")])
     rows.append([(texts.IB_BOILERS, "nm:list")])
     return _inline(rows)
+
+
+def norm_confirm_delete(norm: LoadNorm) -> InlineKeyboardMarkup:
+    return _inline(
+        [[(texts.IB_CONFIRM_DELETE, f"nm:dd:{norm.id}"), (texts.IB_CANCEL, f"nm:b:{norm.boiler_id}")]]
+    )
 
 
 # --- management --------------------------------------------------------------
