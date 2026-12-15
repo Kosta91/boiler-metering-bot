@@ -39,7 +39,7 @@ async def _grid(session: AsyncSession, settings: Settings):
         return texts.NO_BOILERS, None
     slots = schedule.next_slots(datetime.now(timezone.utc), settings.tz)
     found = await schedule.holdings(session, [g.id for g in groups], slots)
-    return texts.schedule(groups, slots, found), kb.schedule_grid(groups, slots, found)
+    return texts.SCHEDULE_TITLE, kb.schedule_grid(groups, slots, found)
 
 
 async def _show_grid(

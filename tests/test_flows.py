@@ -1191,9 +1191,9 @@ async def test_schedule_booking(client, sessionmaker):
     # One tap books a free slot
     a, b = f"1:{keys[1]}", f"2:{keys[1]}"
     calls = await client.click(STOKER, f"gr:s:{a}")
-    assert (f"🟡 {texts.fmt_slot(slots[1])}", f"gr:s:{a}") in buttons_of(calls)
+    assert (f"🟡 {texts.fmt_slot(slots[1])} Юрий", f"gr:s:{a}") in buttons_of(calls)
     assert (f"🟢 {texts.fmt_slot(slots[1])}", f"gr:s:{b}") in buttons_of(calls)
-    assert "Котел 2а:" in texts_of(calls) and "Юрий" in texts_of(calls)
+    assert "Записано: Котел 2а" in texts_of(calls)
     # The own slot offers the second column too
     stoker = next(u for u in await _all(sessionmaker, User) if u.tg_id == STOKER)
     second = next(u for u in await _all(sessionmaker, User) if u.tg_id == STOKER2)
@@ -1235,7 +1235,7 @@ async def test_schedule_every_day(client, sessionmaker):
 
     await client.click(STOKER, f"gr:s:{first}")
     calls = await client.click(STOKER, f"gr:day:{first}:0")
-    assert taken(calls) == [f"gr:s:{first}", f"gr:s:{later}"] and texts_of(calls).count("🔁") == 2
+    assert taken(calls) == [f"gr:s:{first}", f"gr:s:{later}"]
     assert await _all(sessionmaker, ShiftBooking) == []
 
     # Giving up or losing one day leaves the other days alone
@@ -1246,7 +1246,8 @@ async def test_schedule_every_day(client, sessionmaker):
     assert taken(await client.click(STOKER2, f"gr:free:{later}")) == []
     # The daily holder takes the day back: it is the daily booking again
     calls = await client.click(STOKER, f"gr:s:{later}")
-    assert taken(calls) == [f"gr:s:{later}"] and "🔁" in texts_of(calls)
+    assert taken(calls) == [f"gr:s:{later}"]
+    assert "каждый день" in texts_of(await client.click(STOKER, f"gr:s:{later}"))
 
     # The whole hour changes hands only after a separate confirmation
     await client.click(STOKER2, f"gr:s:{first}")
@@ -1292,7 +1293,7 @@ async def test_schedule_free_slot_warning(client, sessionmaker):
     slot = next(s for s in upcoming if s.hour == 6)
     assert await check(15) == [] and await check(1) == []
     # The button of the warning books the slot
-    assert "Котел 4,4б:" in texts_of(await client.click(STOKER2, f"gr:s:2:{keys[0]}"))
+    assert "Записано: Котел 4,4б" in texts_of(await client.click(STOKER2, f"gr:s:2:{keys[0]}"))
 
 
 async def test_schedule_simultaneous_taps(client, sessionmaker):

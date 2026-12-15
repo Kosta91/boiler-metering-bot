@@ -556,23 +556,22 @@ def fmt_slot(slot: datetime) -> str:
     return f"{_WEEKDAYS[slot.weekday()]} {slot:%H:%M}"
 
 
-def slot_button(slot: datetime, current: Holding) -> str:
-    return f"{'🟢' if current.user is None else '🟡'} {fmt_slot(slot)}"
+def short_names(users: list[User]) -> dict[int, str]:
+    """User id -> first name for a button; the full name if first names coincide."""
+    full = {user.id: display_name(user) for user in users}
+    first = {}
+    for user_id, name in full.items():
+        word = name.split()[0]
+        first[user_id] = word if any(ch.isalnum() for ch in word) else name
+    words = [word.casefold() for word in first.values()]
+    return {
+        user_id: word if words.count(word.casefold()) == 1 else full[user_id]
+        for user_id, word in first.items()
+    }
 
 
-def schedule(groups: list[Group], slots: list[datetime], found: dict) -> str:
-    """The text above the buttons: who has taken what."""
-    blocks = [SCHEDULE_TITLE]
-    for group in groups:
-        lines = [
-            f"{fmt_slot(slot)} - {user_link(found[(group.id, slot)].user)}"
-            + (" 🔁" if found[(group.id, slot)].is_daily else "")
-            for slot in slots
-            if found[(group.id, slot)].user is not None
-        ]
-        if lines:
-            blocks.append("\n".join([f"{group_label(group)}:", *lines]))
-    return "\n\n".join(blocks)
+def slot_button(slot: datetime, name: str | None) -> str:
+    return f"🟢 {fmt_slot(slot)}" if name is None else f"🟡 {fmt_slot(slot)} {name}"
 
 
 SCHEDULE_TITLE = "График топки"

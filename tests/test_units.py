@@ -448,3 +448,14 @@ async def test_health_check(tmp_path):
     await asyncio.sleep(0.05)
     assert not beat.exists()
     task.cancel()
+
+
+def test_schedule_button_names():
+    def user(id_, full_name, username=None):
+        return SimpleNamespace(id=id_, full_name=full_name, username=username, phone=None, tg_id=id_)
+
+    people = [user(1, "Юрий Петров"), user(2, "Иван Котов"), user(3, "иван Лис"), user(4, "", "nick"), user(5, "🔥 Олег")]
+    # The same person holds several slots
+    assert texts.short_names(people + people[:1]) == {
+        1: "Юрий", 2: "Иван Котов", 3: "иван Лис", 4: "@nick", 5: "🔥 Олег"
+    }

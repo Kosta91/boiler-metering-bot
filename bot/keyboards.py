@@ -345,12 +345,16 @@ def house_confirm_delete(house: House) -> InlineKeyboardMarkup:
 
 # --- stoking schedule --------------------------------------------------------
 def schedule_grid(groups: list[Group], slots: list[datetime], found: dict) -> InlineKeyboardMarkup:
-    """One column per group of boilers, one row per slot."""
+    """One column per group of boilers, one row per slot; taken slots carry the name."""
+    names = texts.short_names([h.user for h in found.values() if h.user is not None])
     rows = [[(texts.group_label(g), "gr:title") for g in groups]]
     for slot in slots:
         rows.append(
             [
-                (texts.slot_button(slot, found[(g.id, slot)]), f"gr:s:{g.id}:{slot_key(slot)}")
+                (
+                    texts.slot_button(slot, names.get(getattr(found[(g.id, slot)].user, "id", None))),
+                    f"gr:s:{g.id}:{slot_key(slot)}",
+                )
                 for g in groups
             ]
         )
