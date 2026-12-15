@@ -49,6 +49,10 @@ Reports for the accountant are Excel workbooks (`.xlsx`, also opens in Google
 Sheets) accompanied by a short text summary. Quick views (today's journal,
 statistics) are plain messages.
 
+Main menu: load and correction (stoker), norms, today's journal, "Accounting"
+(statistics and stock for everybody, reports for accountants) and "Management"
+(everything for the admin; an accountant sees it with premises only).
+
 Admins are taken from `ADMINS` and cannot be demoted from inside the bot.
 
 **Open access.** While it is on (the default, `OPEN_ACCESS=true`), anyone who

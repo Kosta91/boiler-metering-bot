@@ -1,7 +1,8 @@
-"""Administrator's "Management" menu: registries of boilers and houses.
+"""The "Management" menu: registries of boilers and houses.
 
-Users and load norms are reached from the same menu; their handlers live in
-admin.py.
+Users and load norms are reached from the same menu (handlers in admin.py),
+and so are premises (premises.py). Everything is for admins, except premises:
+accountants manage them too, so they get the menu with that single section.
 """
 
 from __future__ import annotations
@@ -17,12 +18,17 @@ from .. import keyboards as kb
 from .. import texts
 from ..config import Settings
 from ..filters import PLAIN_TEXT, RoleFilter
-from ..models import Boiler, House
+from ..models import Boiler, House, Role, User
 from ..services import app_settings, registry
 
 router = Router(name="manage")
 router.message.filter(RoleFilter())
 router.callback_query.filter(RoleFilter())
+
+# The menu itself is also open to accountants
+menu_router = Router(name="manage-menu")
+menu_router.message.filter(RoleFilter(Role.ACCOUNTANT))
+menu_router.callback_query.filter(RoleFilter(Role.ACCOUNTANT))
 
 
 class BoilerInput(StatesGroup):
@@ -40,25 +46,31 @@ def _registry_error(error: registry.RegistryError, duplicate: str) -> str:
 
 
 # --- menu --------------------------------------------------------------------
-async def _menu(session: AsyncSession, settings: Settings):
+async def _menu(session: AsyncSession, settings: Settings, user: User):
     is_open = await app_settings.get_bool(session, app_settings.OPEN_ACCESS, settings.open_access)
-    return kb.manage_menu(is_open)
+    return kb.manage_menu(is_open, user.role)
 
 
-@router.message(F.text == texts.BTN_MANAGE)
+@menu_router.message(F.text == texts.BTN_MANAGE)
 async def menu_manage(
-    message: Message, state: FSMContext, session: AsyncSession, settings: Settings
+    message: Message, state: FSMContext, session: AsyncSession, settings: Settings, user: User
 ) -> None:
     await state.clear()
-    await message.answer(texts.MANAGE_MENU, reply_markup=await _menu(session, settings))
+    await message.answer(texts.MANAGE_MENU, reply_markup=await _menu(session, settings, user))
 
 
-@router.callback_query(F.data == "mg:menu")
+@menu_router.callback_query(F.data == "mg:menu")
 async def manage_menu(
-    callback: CallbackQuery, state: FSMContext, session: AsyncSession, settings: Settings
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+    user: User,
 ) -> None:
     await state.clear()
-    await callback.message.edit_text(texts.MANAGE_MENU, reply_markup=await _menu(session, settings))
+    await callback.message.edit_text(
+        texts.MANAGE_MENU, reply_markup=await _menu(session, settings, user)
+    )
     await callback.answer()
 
 

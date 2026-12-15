@@ -77,13 +77,6 @@ async def _premise(callback: CallbackQuery, session: AsyncSession) -> Premise | 
 
 
 # --- navigation --------------------------------------------------------------
-@router.message(F.text == texts.BTN_PREMISES)
-async def menu_premises(message: Message, state: FSMContext, session: AsyncSession) -> None:
-    await state.clear()
-    text, markup = await _houses_screen(session)
-    await message.answer(text, reply_markup=markup)
-
-
 @router.callback_query(F.data == "pr:houses")
 async def houses(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
     await state.clear()

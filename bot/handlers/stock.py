@@ -37,11 +37,14 @@ async def _overview(session: AsyncSession, user: User) -> tuple[str, object]:
 
 
 # --- viewing: every role -----------------------------------------------------
-@router.message(F.text == texts.BTN_STOCK, EVERYONE)
-async def menu_stock(message: Message, state: FSMContext, session: AsyncSession, user: User) -> None:
+@router.callback_query(F.data == "acc:stock", EVERYONE)
+async def menu_stock(
+    callback: CallbackQuery, state: FSMContext, session: AsyncSession, user: User
+) -> None:
     await state.clear()
     text, markup = await _overview(session, user)
-    await message.answer(text, reply_markup=markup)
+    await callback.message.answer(text, reply_markup=markup)
+    await callback.answer()
 
 
 # --- adding a delivery: accountant, admin ------------------------------------

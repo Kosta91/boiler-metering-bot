@@ -27,10 +27,11 @@ def _file_name(template: str, period: periods.Period) -> str:
     )
 
 
-@router.message(F.text == texts.BTN_REPORTS)
-async def menu_reports(message: Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "acc:reports")
+async def menu_reports(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
-    await message.answer(texts.REPORTS_MENU, reply_markup=kb.reports_menu())
+    await callback.message.answer(texts.REPORTS_MENU, reply_markup=kb.reports_menu())
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("ac:month:"))

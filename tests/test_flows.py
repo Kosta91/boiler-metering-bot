@@ -41,24 +41,24 @@ async def test_access_and_menus(client, sessionmaker):
     calls = await client.text(STRANGER, "/start")
     assert str(STRANGER) in texts_of(calls)
     assert menu_of(calls) == [texts.BTN_SHARE_PHONE]
-    assert texts.BTN_STATS not in menu_of(await client.text(STRANGER, "2a-40"))
+    assert texts.BTN_ACCOUNT not in menu_of(await client.text(STRANGER, "2a-40"))
     assert texts.FORBIDDEN in texts_of(await client.click(STRANGER, "st:p:today"))
     assert await _all(sessionmaker, Load) == []
 
     # The env admin is created on first contact and sees everything
-    assert set(menu_of(await client.text(ADMIN_ID, "/start"))) == set(texts.MENU_BUTTONS)
+    assert set(menu_of(await client.text(ADMIN_ID, "/start"))) == set(texts.MENU_BUTTONS - texts.RETIRED_BUTTONS)
 
     await _add(client, STOKER, Role.STOKER, "+380501111111")
     await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
     await _add(client, VIEWER, Role.USER, "+380503333333")
 
     assert set(menu_of(await client.text(STOKER, "/start"))) == {
-        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_ACCOUNT, texts.BTN_NORMS, texts.BTN_HELP
     }
     assert set(menu_of(await client.text(ACCOUNTANT, "/start"))) == {
-        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_STOCK, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_JOURNAL, texts.BTN_ACCOUNT, texts.BTN_MANAGE, texts.BTN_NORMS, texts.BTN_HELP
     }
-    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_NORMS, texts.BTN_HELP}
+    assert set(menu_of(await client.text(VIEWER, "/start"))) == {texts.BTN_JOURNAL, texts.BTN_ACCOUNT, texts.BTN_NORMS, texts.BTN_HELP}
 
     # The daily journal is available to every role, even on an empty day
     for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
@@ -72,7 +72,7 @@ async def test_access_and_menus(client, sessionmaker):
 
     # Every role can view the consumption summary
     for uid in (STOKER, ACCOUNTANT, VIEWER, ADMIN_ID):
-        assert buttons_of(await client.text(uid, texts.BTN_STATS))
+        assert buttons_of(await client.click(uid, "acc:stats"))
         summary = texts_of(await client.click(uid, "st:s:today:all"))
         assert "Котёл 2А: " in summary and "дома" not in summary.lower() and "2Б" not in summary
         assert texts_of(await client.text(uid, "/help"))
@@ -80,13 +80,23 @@ async def test_access_and_menus(client, sessionmaker):
     # Role boundaries
     assert texts.UNKNOWN in texts_of(await client.text(VIEWER, "2a-40"))
     assert texts.UNKNOWN in texts_of(await client.text(ACCOUNTANT, "2a-40"))
-    assert texts.UNKNOWN in texts_of(await client.text(STOKER, texts.BTN_REPORTS))
-    assert texts.UNKNOWN in texts_of(await client.text(STOKER, texts.BTN_PREMISES))
-    for uid in (ACCOUNTANT, STOKER, VIEWER):
+    assert texts.FORBIDDEN in texts_of(await client.click(STOKER, "acc:reports"))
+    assert texts.FORBIDDEN in texts_of(await client.click(STOKER, "pr:houses"))
+    for uid in (STOKER, VIEWER):
         assert texts.UNKNOWN in texts_of(await client.text(uid, texts.BTN_MANAGE))
+    # The accounting menu: statistics and stock for everybody, reports for accountants
+    for uid in (STOKER, VIEWER):
+        assert _data(await client.text(uid, texts.BTN_ACCOUNT)) == ["acc:stats", "acc:stock"]
+    assert _data(await client.text(ACCOUNTANT, texts.BTN_ACCOUNT)) == ["acc:stats", "acc:stock", "acc:reports"]
+    # An accountant's management menu holds premises only
+    assert _data(await client.text(ACCOUNTANT, texts.BTN_MANAGE)) == ["pr:houses"]
+    assert _data(await client.click(ACCOUNTANT, "mg:menu")) == ["pr:houses"]
+    # Labels of buttons that left the main menu are not taken for a load
+    for label in texts.RETIRED_BUTTONS:
+        assert texts.UNKNOWN in texts_of(await client.text(STOKER, label))
     for uid, data in (
         (VIEWER, "ld:b:1"), (VIEWER, "ld:ok:1:40"), (VIEWER, "ac:journal"), (STOKER, "ac:month:0"),
-        (STOKER, "pr:h:1:0"), (VIEWER, "pr:add:1"), (ACCOUNTANT, "us:list"), (ACCOUNTANT, "mg:menu"), (ACCOUNTANT, "mg:boilers"),
+        (STOKER, "pr:h:1:0"), (VIEWER, "pr:add:1"), (ACCOUNTANT, "us:list"), (ACCOUNTANT, "mg:open"), (STOKER, "mg:menu"), (ACCOUNTANT, "mg:boilers"),
         (STOKER, "bl:add"), (ACCOUNTANT, "bl:dd:1"), (ACCOUNTANT, "hs:add"), (STOKER, "hs:dd:1"),
         (STOKER, "us:role:1:admin"), (ACCOUNTANT, "nm:b:1"), (STOKER, "nm:add:1"),
     ):
@@ -294,7 +304,7 @@ async def test_custom_period_and_menu_escape(client, sessionmaker):
 
     # A menu button pressed while the bot waits for input is not eaten as input
     await client.click(STOKER, "ld:b:1")
-    assert buttons_of(await client.text(STOKER, texts.BTN_STATS))
+    assert buttons_of(await client.click(STOKER, "acc:stats"))
     await client.text(STOKER, "/cancel")
     assert len(await _all(sessionmaker, Load)) == 1
 
@@ -304,8 +314,8 @@ async def test_premises_management(client, sessionmaker):
     houses = {h.code: h.id for h in await _all(sessionmaker, House)}
     h2a = houses["2А"]
 
-    calls = await client.text(ACCOUNTANT, texts.BTN_PREMISES)
-    assert sorted(_data(calls)) == sorted([f"pr:h:{i}:0" for i in houses.values()] + ["pr:export"])
+    calls = await client.click(ACCOUNTANT, "pr:houses")
+    assert sorted(_data(calls)) == sorted([f"pr:h:{i}:0" for i in houses.values()] + ["pr:export", "mg:menu"])
 
     # Add: name -> area -> residential flag
     await client.click(ACCOUNTANT, f"pr:add:{h2a}")
@@ -409,7 +419,7 @@ async def test_accounting(client, sessionmaker):
     await _add(client, ACCOUNTANT, Role.ACCOUNTANT, "+380502222222")
 
     # The reports menu: no debt calculation and no separately entered price
-    menu = _data(await client.text(ACCOUNTANT, texts.BTN_REPORTS))
+    menu = _data(await client.click(ACCOUNTANT, "acc:reports"))
     assert menu == ["ac:month:0", "ac:month:-1", "ac:journal"]
     for gone in ("ac:debt:0", "ac:price"):
         assert texts.FORBIDDEN in texts_of(await client.click(ACCOUNTANT, gone))
@@ -505,7 +515,7 @@ async def test_accounting(client, sessionmaker):
     shares = [Decimal(part.split("— ")[1].replace(" грн", "").replace(" ", "")) for part in report.split("\n") if "—" in part]
     assert sum(shares) == Decimal("7450") and len(shares) == 3  # nothing is lost in rounding
     # ... and the stock view agrees: 1 t minus those 100 kg
-    assert "Запасы брикетов:\n0.9т - 11000грн" in texts_of(await client.text(STOKER, texts.BTN_STOCK))
+    assert "Запасы брикетов:\n0.9т - 11000грн" in texts_of(await client.click(STOKER, "acc:stock"))
 
     # Previous month is empty: text only
     calls = await client.click(ACCOUNTANT, "ac:month:-1")
@@ -540,7 +550,7 @@ async def test_user_management(client, sessionmaker):
     # Re-adding by contact re-activates the same row
     await client.contact(ADMIN_ID, "380504444444", newcomer)
     await client.click(ADMIN_ID, "us:new:accountant")
-    assert texts.BTN_REPORTS in menu_of(await client.text(newcomer, "/start"))
+    assert texts.BTN_MANAGE in menu_of(await client.text(newcomer, "/start"))
     assert len(await _all(sessionmaker, User)) == 2
 
     # Admins from the environment cannot be demoted or disabled
@@ -567,14 +577,14 @@ async def test_fresh_deployment_is_set_up_from_the_ui(client, sessionmaker):
     assert texts.JOURNAL_DAY_EMPTY in texts_of(await client.text(STOKER, texts.BTN_JOURNAL))
     assert "Итого" not in texts_of(await client.click(STOKER, "st:s:today:all"))
     assert "пока не заведены" in texts_of(await client.text(STOKER, "/help"))
-    assert "ещё не заведены" in texts_of(await client.text(ACCOUNTANT, texts.BTN_PREMISES))
+    assert "ещё не заведены" in texts_of(await client.click(ACCOUNTANT, "pr:houses"))
     assert "❌" in texts_of(await client.document(ACCOUNTANT, "2а;кв. 1;40".encode()))
     assert await _all(sessionmaker, Load) == [] and await _all(sessionmaker, Premise) == []
 
     # The single admin entry point
     assert texts.BTN_MANAGE in menu_of(await client.text(ADMIN_ID, "/start"))
     assert _data(await client.text(ADMIN_ID, texts.BTN_MANAGE)) == [
-        "mg:boilers", "mg:houses", "nm:list", "us:list", "mg:open"
+        "mg:boilers", "mg:houses", "pr:houses", "nm:list", "us:list", "mg:open"
     ]
 
     # Boilers
@@ -854,7 +864,7 @@ async def test_open_access(client, sessionmaker):
     client.usernames[STRANGER] = "neighbour"
     calls = await client.text(STRANGER, "/start")
     assert set(menu_of(calls)) == {
-        texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_JOURNAL, texts.BTN_ACCOUNT, texts.BTN_NORMS, texts.BTN_HELP
     }
     stranger = await user(STRANGER)
     assert (stranger.role, stranger.full_name, stranger.username) == ("user", "Сосед", "neighbour")
@@ -865,7 +875,7 @@ async def test_open_access(client, sessionmaker):
     assert '(<a href="tg://user?id=2001">User2001</a>)' in texts_of(await client.text(STRANGER, texts.BTN_JOURNAL))
     assert "Котёл 2А: " in texts_of(await client.click(STRANGER, "st:s:today:all"))
     assert texts.UNKNOWN in texts_of(await client.text(STRANGER, "2а-40"))
-    for button in (texts.BTN_LOAD, texts.BTN_REPORTS, texts.BTN_PREMISES, texts.BTN_MANAGE):
+    for button in (texts.BTN_LOAD, texts.BTN_MANAGE):
         assert texts.UNKNOWN in texts_of(await client.text(STRANGER, button))
     for data in ("ld:b:1", "ac:month:0", "pr:h:1:0", "mg:menu", "us:list", "nm:add:1", "bl:add"):
         assert texts.FORBIDDEN in texts_of(await client.click(STRANGER, data))
@@ -992,10 +1002,10 @@ async def test_stock(client, sessionmaker):
 
     # Everybody can look; only the accountant and the admin get the buttons
     for uid in (VIEWER, STOKER):
-        calls = await client.text(uid, texts.BTN_STOCK)
+        calls = await client.click(uid, "acc:stock")
         assert texts_of(calls) == texts.STOCK_EMPTY and buttons_of(calls) == []
     for uid in (ACCOUNTANT, ADMIN_ID):
-        assert _data(await client.text(uid, texts.BTN_STOCK)) == ["sk:add", "sk:log"]
+        assert _data(await client.click(uid, "acc:stock")) == ["sk:add", "sk:log"]
     assert texts.STOCK_JOURNAL_EMPTY in texts_of(await client.click(ACCOUNTANT, "sk:log"))
     for uid in (VIEWER, STOKER, STRANGER):
         for data in ("sk:add", "sk:log", "sk:d:1", "sk:dd:1"):
@@ -1025,7 +1035,7 @@ async def test_stock(client, sessionmaker):
     ]
 
     # A plain user sees the stock grouped by price and the average price of a tonne
-    assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
+    assert texts_of(await client.click(VIEWER, "acc:stock")) == (
         "Запасы брикетов:\n"
         "1.5т - 9500грн\n2т - 10200.50грн\n\n"
         "Средняя цена: 9 900.29 грн / тонна"
@@ -1035,7 +1045,7 @@ async def test_stock(client, sessionmaker):
     for _ in range(3):
         await client.text(STOKER, "2а-100")
     await client.text(STOKER, "4-50")
-    assert texts_of(await client.text(STOKER, texts.BTN_STOCK)) == (
+    assert texts_of(await client.click(STOKER, "acc:stock")) == (
         "Запасы брикетов:\n"
         "1.15т - 9500грн\n2т - 10200.50грн\n\n"
         "Средняя цена: 9 944.76 грн / тонна"
@@ -1043,7 +1053,7 @@ async def test_stock(client, sessionmaker):
     # A corrected or deleted load changes the stock accordingly
     last = (await _all(sessionmaker, Load))[-1]
     await client.click(STOKER, f"ld:dd:{last.id}")
-    assert "1.2т - 9500грн\n2т - 10200.50грн" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))
+    assert "1.2т - 9500грн\n2т - 10200.50грн" in texts_of(await client.click(VIEWER, "acc:stock"))
 
     # The journal: who entered what; a wrong entry is cancelled, not erased
     calls = await client.click(ACCOUNTANT, "sk:log")
@@ -1056,7 +1066,7 @@ async def test_stock(client, sessionmaker):
     assert _data(calls) == [f"sk:d:{rows[1].id}", f"sk:d:{rows[0].id}"]
     calls = await client.click(ACCOUNTANT, f"sk:d:{rows[0].id}")
     assert "Отменить пополнение" in texts_of(calls) and _data(calls) == [f"sk:dd:{rows[0].id}", "sk:back"]
-    assert "1.2т - 9500грн" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))  # only asked so far
+    assert "1.2т - 9500грн" in texts_of(await client.click(VIEWER, "acc:stock"))  # only asked so far
     assert _data(await client.click(ACCOUNTANT, "sk:back")) == [f"sk:d:{rows[1].id}", f"sk:d:{rows[0].id}"]
     calls = await client.click(ACCOUNTANT, f"sk:dd:{rows[0].id}")
     assert "<s>" in texts_of(calls) and "отменено" in texts_of(calls)
@@ -1065,7 +1075,7 @@ async def test_stock(client, sessionmaker):
     cancelled = (await _all(sessionmaker, StockDelivery))[0]
     assert cancelled.is_deleted and cancelled.remover.tg_id == ACCOUNTANT and cancelled.deleted_at
     # Now the 2 t batch is the only one and the 300 kg burnt come out of it
-    assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
+    assert texts_of(await client.click(VIEWER, "acc:stock")) == (
         "Запасы брикетов:\n1.7т - 10200.50грн\n\nСредняя цена: 10 200.50 грн / тонна"
     )
 
@@ -1075,18 +1085,18 @@ async def test_stock(client, sessionmaker):
     await client.text(ADMIN_ID, "0.05")
     await client.text(ADMIN_ID, "9000")
     await client.text(STOKER, "4б-100")
-    assert texts_of(await client.text(VIEWER, texts.BTN_STOCK)) == (
+    assert texts_of(await client.click(VIEWER, "acc:stock")) == (
         "Запасы брикетов: −0.05т"
     )
     # A new delivery first covers the negative balance
     await client.click(ADMIN_ID, "sk:add")
     await client.text(ADMIN_ID, "1")
     await client.text(ADMIN_ID, "9000")
-    assert "Запасы брикетов:\n0.95т - 9000грн" in texts_of(await client.text(VIEWER, texts.BTN_STOCK))
+    assert "Запасы брикетов:\n0.95т - 9000грн" in texts_of(await client.click(VIEWER, "acc:stock"))
 
     # A menu button pressed mid-entry is not taken for a number
     await client.click(ACCOUNTANT, "sk:add")
-    assert "Запасы брикетов" in texts_of(await client.text(ACCOUNTANT, texts.BTN_STOCK))
+    assert "Запасы брикетов" in texts_of(await client.click(ACCOUNTANT, "acc:stock"))
     assert len(await _all(sessionmaker, StockDelivery)) == 4
 
 
@@ -1110,14 +1120,14 @@ async def test_menu_refreshes_itself(client, sessionmaker):
 
     # /start already answers with the menu: no separate notice, but it counts as delivered
     assert notices(await client.text(ADMIN_ID, "/start")) == []
-    assert notices(await client.text(ADMIN_ID, texts.BTN_STOCK)) == []
+    assert notices(await client.text(ADMIN_ID, texts.BTN_ACCOUNT)) == []
 
     # A role change gives the person their new menu on the next message
     stoker = next(u for u in await _all(sessionmaker, User) if u.tg_id == STOKER)
     await client.click(ADMIN_ID, f"us:role:{stoker.id}:accountant")
     calls = await client.text(STOKER, texts.BTN_JOURNAL)
     assert len(notices(calls)) == 1
-    assert texts.BTN_REPORTS in menu_of(calls) and texts.BTN_LOAD not in menu_of(calls)
+    assert texts.BTN_MANAGE in menu_of(calls) and texts.BTN_LOAD not in menu_of(calls)
     assert notices(await client.text(STOKER, texts.BTN_JOURNAL)) == []
 
     # A release that changes the menu: the stored fingerprint no longer matches
@@ -1126,10 +1136,12 @@ async def test_menu_refreshes_itself(client, sessionmaker):
         from sqlalchemy import update
         await session.execute(update(User).values(menu_hash="outdated"))
         await session.commit()
-    calls = await client.text(ADMIN_ID, texts.BTN_STOCK)
-    assert len(notices(calls)) == 1 and set(menu_of(calls)) == set(texts.MENU_BUTTONS)
-    assert _data(calls) == ["sk:add", "sk:log"]  # the admin has the stock menu with its buttons
-    assert notices(await client.text(ADMIN_ID, texts.BTN_STOCK)) == []
+    calls = await client.text(ADMIN_ID, texts.BTN_ACCOUNT)
+    assert len(notices(calls)) == 1 and set(menu_of(calls)) == set(texts.MENU_BUTTONS - texts.RETIRED_BUTTONS)
+    # The admin has every section of the accounting menu, and the stock buttons
+    assert _data(calls) == ["acc:stats", "acc:stock", "acc:reports"]
+    assert _data(await client.click(ADMIN_ID, "acc:stock")) == ["sk:add", "sk:log"]
+    assert notices(await client.text(ADMIN_ID, texts.BTN_ACCOUNT)) == []
 
     # Inline buttons do not trigger it; strangers get nothing
     assert notices(await client.click(STOKER, "st:s:today:all")) == []

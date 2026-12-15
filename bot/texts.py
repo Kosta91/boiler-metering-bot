@@ -22,17 +22,24 @@ from .periods import Period
 BTN_LOAD = "🔥 Внести загрузку"
 BTN_FIX = "✏️ Исправить записи"
 BTN_JOURNAL = "📋 Журнал за сегодня"
-BTN_STATS = "📊 Статистика"
-BTN_REPORTS = "📑 Отчёты"
-BTN_PREMISES = "🏠 Помещения"
+BTN_ACCOUNT = "📊 Учёт"
 BTN_MANAGE = "⚙️ Управление"
-BTN_STOCK = "📦 Запасы"
 BTN_NORMS = "📏 Нормы"
 BTN_HELP = "ℹ️ Помощь"
 BTN_SHARE_PHONE = "📱 Отправить мой номер"
 
-MENU_BUTTONS = frozenset(
-    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_STATS, BTN_REPORTS, BTN_PREMISES, BTN_MANAGE, BTN_STOCK, BTN_NORMS, BTN_HELP}
+# Sections of the "accounting" menu (inline)
+IB_ACC_STATS = "📈 Статистика"
+IB_ACC_STOCK = "📦 Запасы"
+IB_ACC_REPORTS = "📑 Отчёты"
+ACCOUNT_MENU = "Учёт:"
+
+# Labels of main-menu buttons that no longer exist. A person may still press
+# one on a stale keyboard: it must not be taken for a load message.
+RETIRED_BUTTONS = frozenset({"🏠 Помещения", "📊 Статистика", "📑 Отчёты", "📦 Запасы", "🌡 Температура"})
+
+MENU_BUTTONS = RETIRED_BUTTONS | frozenset(
+    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_ACCOUNT, BTN_MANAGE, BTN_NORMS, BTN_HELP}
 )
 
 # --- inline buttons ----------------------------------------------------------
@@ -68,6 +75,7 @@ IB_ADD_NORM = "➕ Добавить диапазон"
 IB_BOILERS = "« К котлам"
 IB_M_BOILERS = "🔥 Котлы"
 IB_M_HOUSES = "🏠 Дома"
+IB_M_PREMISES = "🚪 Помещения"
 IB_M_NORMS = "🌡 Нормы загрузки"
 IB_M_USERS = "👥 Пользователи"
 IB_ADD_BOILER = "➕ Добавить котёл"
@@ -244,31 +252,31 @@ def help_text(role: str, boilers: list[str]) -> str:
         "«" + BTN_JOURNAL + "» — когда и сколько загружено в каждый котёл сегодня, одним сообщением.",
         "",
         "<b>Запасы</b>",
-        "«" + BTN_STOCK + "» — сколько брикетов осталось на складе, по ценам, и средняя цена тонны.",
+        "«" + BTN_ACCOUNT + "» → «" + IB_ACC_STOCK + "» — сколько брикетов осталось на складе, по ценам, и средняя цена тонны.",
         "",
         "<b>Нормы</b>",
         "«" + BTN_NORMS + "» — рекомендуемая загрузка каждого котла по температуре.",
         "",
         "<b>Статистика</b>",
-        "«" + BTN_STATS + "» — расход по котлам за день, месяц или произвольный период.",
+        "«" + BTN_ACCOUNT + "» → «" + IB_ACC_STATS + "» — расход по котлам за день, месяц или произвольный период.",
     ]
     if role in (Role.ADMIN.value, Role.ACCOUNTANT.value):
         lines += [
             "",
             "<b>Отчёты</b>",
-            "«" + BTN_REPORTS + "» — расход за месяц со стоимостью по ценам поставок "
+            "«" + BTN_ACCOUNT + "» → «" + IB_ACC_REPORTS + "» — расход за месяц со стоимостью по ценам поставок "
             "(расход списывается с самых ранних поставок), "
             "журнал правок.",
             "",
             "<b>Пополнение запасов</b>",
-            "В «" + BTN_STOCK + "»: «" + IB_STOCK_ADD + "» — тонны и цена за тонну; "
+            "В «" + IB_ACC_STOCK + "»: «" + IB_STOCK_ADD + "» — тонны и цена за тонну; "
             "«" + IB_STOCK_LOG + "» — кто, когда и сколько внёс, там же можно отменить ошибочную запись. "
             "Остаток уменьшается на загрузки, внесённые кочегарами, начиная с первого пополнения; "
             "сначала расходуются самые ранние партии. Если сожгли больше, чем внесено, "
             "остаток показывается отрицательным, и следующее пополнение сначала покрывает его.",
             "",
             "<b>Помещения</b>",
-            "«" + BTN_PREMISES + "» — список помещений каждого дома: добавление, "
+            "«" + BTN_MANAGE + "» → «" + IB_M_PREMISES + "» — список помещений каждого дома: добавление, "
             "изменение названия, площади и признака «жилое».",
             "Можно загрузить списком: отправьте боту файл Excel (.xlsx; из Google "
             "Таблиц — «Файл → Скачать → Microsoft Excel») с колонками "
@@ -458,7 +466,7 @@ ASK_PERIOD = (
     "например <code>01.12.2026-14.12.2026</code>. Можно одну дату."
 )
 BAD_PERIOD = "❌ Не удалось разобрать период.\n" + ASK_PERIOD
-PERIOD_EXPIRED = "Период не задан, начните заново: «" + BTN_STATS + "»."
+PERIOD_EXPIRED = "Период не задан, начните заново: «" + IB_ACC_STATS + "»."
 
 
 def choose_scope(period: Period) -> str:
@@ -607,7 +615,7 @@ def month_report(period: Period, totals: list, costs) -> str:
     """
     lines = [f"📑 <b>Отчёт за {fmt_period(period)}</b>", ""]
     if costs is None:
-        lines += ["Стоимость не рассчитана: запасы не внесены («" + BTN_STOCK + "»).", ""]
+        lines += ["Стоимость не рассчитана: запасы не внесены («" + IB_ACC_STOCK + "»).", ""]
     else:
         lines.append("Израсходовано:")
         lines += [

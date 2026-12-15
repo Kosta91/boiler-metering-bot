@@ -36,10 +36,8 @@ def main_menu(role: str) -> ReplyKeyboardMarkup:
     buttons.append(texts.BTN_NORMS)
     if staff or role == Role.STOKER.value:
         buttons.append(texts.BTN_FIX)
-    buttons += [texts.BTN_JOURNAL, texts.BTN_STATS, texts.BTN_STOCK]
+    buttons += [texts.BTN_JOURNAL, texts.BTN_ACCOUNT]
     if staff or role == Role.ACCOUNTANT.value:
-        buttons += [texts.BTN_REPORTS, texts.BTN_PREMISES]
-    if staff:
         buttons.append(texts.BTN_MANAGE)
     buttons.append(texts.BTN_HELP)
     rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
@@ -86,6 +84,15 @@ def confirm_delete(load_id: int) -> InlineKeyboardMarkup:
 
 def loads_list(loads: list[Load], tz: ZoneInfo) -> InlineKeyboardMarkup:
     return _inline([[(texts.load_button(load, tz), f"ld:c:{load.id}")] for load in loads])
+
+
+# --- accounting menu ---------------------------------------------------------
+def account_menu(role: str) -> InlineKeyboardMarkup:
+    """Statistics and stock for everybody, reports for accountants and admins."""
+    rows = [[(texts.IB_ACC_STATS, "acc:stats")], [(texts.IB_ACC_STOCK, "acc:stock")]]
+    if role in (Role.ADMIN.value, Role.ACCOUNTANT.value):
+        rows.append([(texts.IB_ACC_REPORTS, "acc:reports")])
+    return _inline(rows)
 
 
 # --- statistics --------------------------------------------------------------
@@ -177,6 +184,7 @@ def premises_houses(houses: list[House]) -> InlineKeyboardMarkup:
         [
             [(texts.house_label(h.code), f"pr:h:{h.id}:0") for h in houses],
             [(texts.IB_EXPORT, "pr:export")],
+            [(texts.IB_MANAGE, "mg:menu")],
         ]
     )
 
@@ -240,10 +248,15 @@ def norm_confirm_delete(norm: LoadNorm) -> InlineKeyboardMarkup:
 
 
 # --- management --------------------------------------------------------------
-def manage_menu(open_access: bool) -> InlineKeyboardMarkup:
+def manage_menu(open_access: bool, role: str = Role.ADMIN.value) -> InlineKeyboardMarkup:
+    """Everything for an admin; an accountant manages premises only."""
+    premises = [(texts.IB_M_PREMISES, "pr:houses")]
+    if role != Role.ADMIN.value:
+        return _inline([premises])
     return _inline(
         [
             [(texts.IB_M_BOILERS, "mg:boilers"), (texts.IB_M_HOUSES, "mg:houses")],
+            premises,
             [(texts.IB_M_NORMS, "nm:list")],
             [(texts.IB_M_USERS, "us:list")],
             [(texts.IB_OPEN_ON if open_access else texts.IB_OPEN_OFF, "mg:open")],

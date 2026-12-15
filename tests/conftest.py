@@ -139,7 +139,7 @@ class Client:
 
 def texts_of(calls: list[TelegramMethod]) -> str:
     """All text the bot produced for one update (messages and callback alerts)."""
-    return "\n".join(str(getattr(c, "text", None) or "") for c in calls)
+    return "\n".join(str(c.text) for c in calls if getattr(c, "text", None))
 
 
 def buttons_of(calls: list[TelegramMethod]) -> list[tuple[str, str]]:

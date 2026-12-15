@@ -15,6 +15,7 @@ from .. import keyboards as kb
 from .. import periods, texts
 from ..config import Settings
 from ..filters import ANY_ROLE, PLAIN_TEXT, RoleFilter
+from ..models import User
 from ..periods import Period
 from ..services import norms, registry, stats
 from ..weather import WeatherClient
@@ -73,10 +74,17 @@ async def norms_overview(
     await message.answer(texts.norms_overview(tables, temp, frozenset(current)))
 
 
-@router.message(F.text == texts.BTN_STATS)
-async def menu_stats(message: Message, state: FSMContext) -> None:
+@router.message(F.text == texts.BTN_ACCOUNT)
+async def menu_account(message: Message, state: FSMContext, user: User) -> None:
     await state.clear()
-    await message.answer(texts.CHOOSE_PERIOD, reply_markup=kb.stats_periods())
+    await message.answer(texts.ACCOUNT_MENU, reply_markup=kb.account_menu(user.role))
+
+
+@router.callback_query(F.data == "acc:stats")
+async def menu_stats(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.message.answer(texts.CHOOSE_PERIOD, reply_markup=kb.stats_periods())
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("st:p:"))
