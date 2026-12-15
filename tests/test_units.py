@@ -246,13 +246,13 @@ def test_month_workbook_grid():
     ]
     totals = [SimpleNamespace(boiler=b, kg=Decimal(0)) for b in boilers]
     period = periods.month(KYIV, 0, datetime(2026, 12, 15, 9, 0, tzinfo=KYIV))
-    data = reports.month_workbook(period, totals, loads, None, KYIV, date(2026, 12, 15))
+    data = reports.month_workbook(period, totals, loads, None, KYIV)
     sheet = load_workbook(io.BytesIO(data))[texts.XLSX_DAILY_SHEET]
 
     assert [c.value for c in sheet[1]] == [None, "Котел 2а", "Котел 4", "Котел 4б", "ВСЕГО"]
     assert [c.fill.fgColor.rgb for c in sheet[1][1:4]] == ["00D9D2E9", "00CFE2F3", "00F4CCCC"]
-    # 12 empty days (one dated row each) + 7 loads, blank lines between the 15 days
-    last = 3 + 12 + 7 + 14
+    # 7 loads of 3 days with blank lines between the days; other days are left out
+    last = 3 + 7 + 2
     assert sheet.max_row == last
     assert [c.value for c in sheet[2]] == [
         "ВСЕГО", f"=SUM(B4:B{last})", f"=SUM(C4:C{last})", f"=SUM(D4:D{last})", "=SUM(B2:D2)"
@@ -260,12 +260,7 @@ def test_month_workbook_grid():
     assert all(c.value is None for c in sheet[3])
 
     rows = [[c.value for c in row[:4]] for row in sheet.iter_rows(min_row=4)]
-    # Days without loads: the date alone, then a blank line
-    assert rows[:3] == [
-        [datetime(2026, 12, 1), None, None, None], [None] * 4, [datetime(2026, 12, 2), None, None, None]
-    ]
-    assert sheet["A4"].number_format == r"dd\.mm\.yyyy"
-    assert rows[24:] == [
+    assert rows == [
         [datetime(2026, 12, 13, 12, 0), 40, None, None],
         [datetime(2026, 12, 13, 12, 5), None, 60, None],
         [datetime(2026, 12, 13, 17, 59), None, None, 60],
@@ -276,11 +271,11 @@ def test_month_workbook_grid():
         [None] * 4,
         [datetime(2026, 12, 15, 0, 0), None, 10, None],
     ]
-    assert sheet["A28"].number_format == sheet[f"A{last}"].number_format == r"dd\.mm\.yyyy\ hh:mm"
-    # A finished month is rendered in full
+    assert sheet["A4"].number_format == sheet[f"A{last}"].number_format == r"dd\.mm\.yyyy\ hh:mm"
+    # Nothing burnt: just the header and the totals
     november = periods.month(KYIV, -1, datetime(2026, 12, 15, 9, 0, tzinfo=KYIV))
-    full = load_workbook(io.BytesIO(reports.month_workbook(november, totals, [], None, KYIV, date(2026, 12, 15))))
-    assert full[texts.XLSX_DAILY_SHEET].max_row == 3 + 30 * 2 - 1
+    full = load_workbook(io.BytesIO(reports.month_workbook(november, totals, [], None, KYIV)))
+    assert full[texts.XLSX_DAILY_SHEET].max_row == 2
 
 
 def test_premises_wide_layout():

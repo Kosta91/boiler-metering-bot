@@ -168,8 +168,7 @@ Text summary plus an Excel workbook with two sheets:
   kg and its share of the cost;
 - by day: one row per load with its real local time, one coloured column per
   boiler, a blank line between days and a totals row with live `SUM` formulas.
-  A day without loads is a single row with the date. The current month is
-  rendered up to today.
+  Days without loads are left out.
 
 ## Fuel cost
 

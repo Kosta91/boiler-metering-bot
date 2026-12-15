@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -45,12 +45,11 @@ def _dump(book: Workbook) -> bytes:
 
 _BOILER_FILLS = ("D9D2E9", "CFE2F3", "F4CCCC")
 _DATETIME_FORMAT = r"dd\.mm\.yyyy\ hh:mm"
-_DATE_FORMAT = r"dd\.mm\.yyyy"
 _GRID_FIRST_ROW = 4
 
 
-def _fill_grid(sheet, boilers: list[Boiler], loads: list[Load], days: list[date], tz: ZoneInfo) -> None:
-    """One row per load with its real local time; a day without loads is one dated row."""
+def _fill_grid(sheet, boilers: list[Boiler], loads: list[Load], tz: ZoneInfo) -> None:
+    """One row per load with its real local time; days without loads are left out."""
     columns = {boiler.id: index for index, boiler in enumerate(boilers, start=2)}
     total_column = len(boilers) + 2
 
@@ -69,14 +68,10 @@ def _fill_grid(sheet, boilers: list[Boiler], loads: list[Load], days: list[date]
     sheet.cell(row=1, column=total_column, value=texts.XLSX_GRAND_TOTAL).font = _BOLD
 
     row = _GRID_FIRST_ROW
-    for day in days:
-        day_loads = by_day.get(day, [])
+    for day_loads in by_day.values():  # chronological: filled from sorted loads
         for moment, load in day_loads:
             sheet.cell(row=row, column=1, value=moment).number_format = _DATETIME_FORMAT
             sheet.cell(row=row, column=columns[load.boiler_id], value=float(load.kg))
-            row += 1
-        if not day_loads:
-            sheet.cell(row=row, column=1, value=day).number_format = _DATE_FORMAT
             row += 1
         row += 1  # blank line between days
     last_row = max(row - 2, _GRID_FIRST_ROW)
@@ -102,9 +97,8 @@ def month_workbook(
     loads: list[Load],
     costs,
     tz: ZoneInfo,
-    last_day: date,
 ) -> bytes:
-    """Summary sheet plus the list of loads for every day up to last_day."""
+    """Summary sheet plus the list of loads by day."""
     book = Workbook()
     summary = book.active
     summary.title = texts.XLSX_SUMMARY_SHEET
@@ -134,12 +128,8 @@ def month_workbook(
             ]
         )
 
-    days = [
-        period.first_day + timedelta(days=offset)
-        for offset in range((min(last_day, period.last_day) - period.first_day).days + 1)
-    ]
     grid = book.create_sheet(texts.XLSX_DAILY_SHEET)
-    _fill_grid(grid, [t.boiler for t in totals], loads, days, tz)
+    _fill_grid(grid, [t.boiler for t in totals], loads, tz)
     return _dump(book)
 
 

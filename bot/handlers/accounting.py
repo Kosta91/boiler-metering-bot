@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
@@ -43,10 +41,9 @@ async def month_report(callback: CallbackQuery, session: AsyncSession, settings:
     costs = await stock.period_costs(session, period.start, period.end)
     await callback.message.answer(texts.month_report(period, totals, costs))
     if loads_list:
-        today = datetime.now(settings.tz).date()
         await callback.message.answer_document(
             BufferedInputFile(
-                reports.month_workbook(period, totals, loads_list, costs, settings.tz, today),
+                reports.month_workbook(period, totals, loads_list, costs, settings.tz),
                 filename=_file_name(texts.MONTH_FILE, period),
             )
         )
