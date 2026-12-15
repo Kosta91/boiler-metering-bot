@@ -12,16 +12,21 @@ import unicodedata
 from datetime import date, datetime
 from decimal import Decimal
 from html import escape
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from .models import Boiler, House, Load, LoadEdit, LoadNorm, Premise, Role, StockDelivery, User
 from .parsing import ParseError
 from .periods import Period
 
+if TYPE_CHECKING:  # services import this module
+    from .services.schedule import Group, Holding
+
 # --- main menu buttons -------------------------------------------------------
 BTN_LOAD = "🔥 Внести загрузку"
 BTN_FIX = "✏️ Исправить записи"
 BTN_JOURNAL = "📋 Журнал за сегодня"
+BTN_SCHEDULE = "📅 График"
 BTN_ACCOUNT = "📊 Учёт"
 BTN_MANAGE = "⚙️ Управление"
 BTN_NORMS = "📏 Нормы"
@@ -39,7 +44,7 @@ ACCOUNT_MENU = "Учёт:"
 RETIRED_BUTTONS = frozenset({"🏠 Помещения", "📊 Статистика", "📑 Отчёты", "📦 Запасы", "🌡 Температура"})
 
 MENU_BUTTONS = RETIRED_BUTTONS | frozenset(
-    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_ACCOUNT, BTN_MANAGE, BTN_NORMS, BTN_HELP}
+    {BTN_LOAD, BTN_FIX, BTN_JOURNAL, BTN_SCHEDULE, BTN_ACCOUNT, BTN_MANAGE, BTN_NORMS, BTN_HELP}
 )
 
 # --- inline buttons ----------------------------------------------------------
@@ -82,12 +87,18 @@ IB_ADD_BOILER = "➕ Добавить котёл"
 IB_ADD_HOUSE = "➕ Добавить дом"
 IB_BOILER_HOUSES = "Дома котла"
 IB_BOILER_NORMS = "Нормы загрузки"
+IB_TENDED_WITH = "Топится вместе с"
+IB_TENDED_ALONE = "Отдельно"
 IB_HOUSE_BOILER = "Котёл дома"
 IB_HOUSE_PREMISES = "Помещения"
 IB_NO_BOILER = "Без котла"
 IB_MANAGE = "« Управление"
 IB_OPEN_ON = "🔓 Открытый доступ: вкл"
 IB_OPEN_OFF = "🔒 Открытый доступ: выкл"
+IB_SLOT_FREE = "Освободить"
+IB_SLOT_TAKE = "Да, забрать себе"
+IB_DAILY = "Каждый день"
+IB_DAILY_DROP = "Убрать «каждый день»"
 IB_STOCK_ADD = "➕ Пополнить"
 IB_STOCK_LOG = "Журнал пополнений"
 IB_STOCK_CANCEL = "Да, отменить запись"
@@ -245,6 +256,12 @@ def help_text(role: str, boilers: list[str]) -> str:
             "Если количество не соответствует рекомендуемому для текущей "
             "температуры, бот попросит подтвердить значение.",
             "Ошиблись — «" + BTN_FIX + "». Все исправления попадают в журнал.",
+            "",
+            "<b>График топки</b>",
+            "«" + BTN_SCHEDULE + "» — кто и когда топит: 🟢 свободно, 🟡 занято. Нажмите на свободное "
+            "время, чтобы занять его; на своё — чтобы освободить, взять второй котёл или занять "
+            "на каждый день; на чужое — чтобы забрать себе (прежний кочегар получит уведомление).",
+            "Если за 15 минут до топки время никто не занял, бот предупредит всех кочегаров (кроме топки в 06:00).",
             "",
         ]
     lines += [
@@ -527,6 +544,107 @@ def day_journal(boilers: list[Boiler], loads: list[Load], tz: ZoneInfo) -> str:
 JOURNAL_DAY_EMPTY = "Сегодня загрузок не было."
 
 
+# --- stoking schedule ----------------------------------------------------------
+_WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+
+
+def group_label(group: Group) -> str:
+    return "Котел " + ",".join(house_label(b.code).lower() for b in group.boilers)
+
+
+def fmt_slot(slot: datetime) -> str:
+    return f"{_WEEKDAYS[slot.weekday()]} {slot:%H:%M}"
+
+
+def slot_button(slot: datetime, current: Holding) -> str:
+    return f"{'🟢' if current.user is None else '🟡'} {fmt_slot(slot)}"
+
+
+def schedule(groups: list[Group], slots: list[datetime], found: dict) -> str:
+    """The text above the buttons: who has taken what."""
+    blocks = [SCHEDULE_TITLE]
+    for group in groups:
+        lines = [
+            f"{fmt_slot(slot)} - {user_link(found[(group.id, slot)].user)}"
+            + (" 🔁" if found[(group.id, slot)].is_daily else "")
+            for slot in slots
+            if found[(group.id, slot)].user is not None
+        ]
+        if lines:
+            blocks.append("\n".join([f"{group_label(group)}:", *lines]))
+    return "\n\n".join(blocks)
+
+
+SCHEDULE_TITLE = "График топки"
+SLOT_PAST = "Это время уже прошло."
+SLOT_CHANGED = "График только что изменился, посмотрите ещё раз."
+
+
+def _slot_title(group: Group, slot: datetime) -> str:
+    return f"{group_label(group)}, {fmt_slot(slot)}"
+
+
+def slot_card(group: Group, slot: datetime, current: Holding, viewer: User) -> str:
+    daily = " 🔁 каждый день" if current.is_daily else ""
+    if current.user.id == viewer.id:
+        return f"{_slot_title(group, slot)} - вы{daily}"
+    text = f"{_slot_title(group, slot)} - {user_link(current.user)}{daily}\nЗабрать себе?"
+    return text + (" Только на этот день." if current.is_daily else "")
+
+
+def slot_also(group: Group) -> str:
+    return f"Взять и {group_label(group).lower()}"
+
+
+def slot_claim(group: Group) -> str:
+    return f"Беру {group_label(group).lower()}"
+
+
+def slot_booked(group: Group, slot: datetime) -> str:
+    return f"Записано: {_slot_title(group, slot)}"
+
+
+def slot_freed(group: Group, slot: datetime) -> str:
+    return f"Свободно: {_slot_title(group, slot)}"
+
+
+def daily_booked(group: Group, slot: datetime) -> str:
+    return f"Записано: {group_label(group)}, каждый день в {slot:%H:%M}"
+
+
+def daily_removed(group: Group, slot: datetime) -> str:
+    return f"Снято: {group_label(group)}, каждый день в {slot:%H:%M}"
+
+
+def confirm_daily(group: Group, slot: datetime, holder: User) -> str:
+    return (
+        f"{group_label(group)}, каждый день в {slot:%H:%M} - {user_link(holder)}\n"
+        "Забрать себе насовсем?"
+    )
+
+
+def slot_lost(group: Group, slot: datetime, by: User, was_daily: bool) -> str:
+    text = f"📅 {_slot_title(group, slot)}: вместо вас топит {user_link(by)}."
+    return text + (" Только в этот день, дальше по графику вы." if was_daily else "")
+
+
+def daily_lost(group: Group, slot: datetime, by: User) -> str:
+    return f"📅 {group_label(group)}, каждый день в {slot:%H:%M}: вместо вас теперь топит {user_link(by)}."
+
+
+def daily_cancelled(group: Group, slot: datetime, by: User) -> str:
+    return f"📅 {group_label(group)}: {user_link(by)} снимает вашу ежедневную бронь на {slot:%H:%M}."
+
+
+def not_notified(user: User) -> str:
+    return f"График изменён, но уведомление не дошло: {display_name(user)}. Предупредите лично."
+
+
+def slot_free_warning(slot: datetime, groups: list[Group], minutes: int) -> str:
+    names = "\n".join(group_label(g) for g in groups)
+    return f"⚠️ Топка в {slot:%H:%M} (через {minutes} мин) никем не занята:\n{names}"
+
+
 # --- stock ---------------------------------------------------------------------
 def fmt_tonnes(value: Decimal) -> str:
     text = f"{value:,.3f}".replace(",", " ").rstrip("0").rstrip(".").replace("-", "−")
@@ -708,6 +826,13 @@ def house_title(house: House) -> str:
 def boiler_card(boiler: Boiler) -> str:
     houses = ", ".join(h.code for h in boiler.houses) or "не привязаны"
     return f"<b>Котёл {boiler.code}</b>\nДома: {houses}"
+
+
+def choose_tended_with(boiler: Boiler) -> str:
+    return (
+        f"С каким котлом вместе топится котёл {boiler.code}? В графике у них будет один столбец.\n"
+        "Брони самого котла при объединении удалятся."
+    )
 
 
 def boiler_houses(boiler: Boiler) -> str:

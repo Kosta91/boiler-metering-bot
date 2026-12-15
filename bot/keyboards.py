@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,7 @@ from aiogram.types import (
 
 from . import texts
 from .models import Boiler, House, Load, LoadNorm, Premise, Role, StockDelivery, User
+from .services.schedule import Group, Holding, slot_key
 
 ASSIGNABLE_ROLES = (Role.STOKER, Role.ACCOUNTANT, Role.USER, Role.ADMIN)
 
@@ -36,7 +38,10 @@ def main_menu(role: str) -> ReplyKeyboardMarkup:
     buttons.append(texts.BTN_NORMS)
     if staff or role == Role.STOKER.value:
         buttons.append(texts.BTN_FIX)
-    buttons += [texts.BTN_JOURNAL, texts.BTN_ACCOUNT]
+    buttons.append(texts.BTN_JOURNAL)
+    if staff or role == Role.STOKER.value:
+        buttons.append(texts.BTN_SCHEDULE)
+    buttons.append(texts.BTN_ACCOUNT)
     if staff or role == Role.ACCOUNTANT.value:
         buttons.append(texts.BTN_MANAGE)
     buttons.append(texts.BTN_HELP)
@@ -275,7 +280,7 @@ def boiler_card(boiler: Boiler) -> InlineKeyboardMarkup:
     return _inline(
         [
             [(texts.IB_RENAME, f"bl:n:{boiler.id}"), (texts.IB_BOILER_HOUSES, f"bl:h:{boiler.id}")],
-            [(texts.IB_BOILER_NORMS, f"nm:b:{boiler.id}")],
+            [(texts.IB_BOILER_NORMS, f"nm:b:{boiler.id}"), (texts.IB_TENDED_WITH, f"bl:w:{boiler.id}")],
             [(texts.IB_DELETE, f"bl:d:{boiler.id}")],
             [(texts.IB_BACK, "mg:boilers")],
         ]
@@ -284,6 +289,16 @@ def boiler_card(boiler: Boiler) -> InlineKeyboardMarkup:
 
 def boiler_houses(boiler: Boiler, houses: list[House]) -> InlineKeyboardMarkup:
     rows = [[(texts.boiler_house_button(h, boiler), f"bl:t:{boiler.id}:{h.id}")] for h in houses]
+    rows.append([(texts.IB_BACK, f"bl:c:{boiler.id}")])
+    return _inline(rows)
+
+
+def boiler_tended_with(boiler: Boiler, leads: list[Boiler]) -> InlineKeyboardMarkup:
+    options = [(texts.IB_TENDED_ALONE, None), *((texts.boiler_label(b), b.id) for b in leads)]
+    rows = [
+        [(("✅ " if boiler.tended_with_id == lead else "") + label, f"bl:sw:{boiler.id}:{lead or 0}")]
+        for label, lead in options
+    ]
     rows.append([(texts.IB_BACK, f"bl:c:{boiler.id}")])
     return _inline(rows)
 
@@ -326,6 +341,58 @@ def house_confirm_delete(house: House) -> InlineKeyboardMarkup:
     return _inline(
         [[(texts.IB_CONFIRM_DELETE, f"hs:dd:{house.id}"), (texts.IB_CANCEL, f"hs:c:{house.id}")]]
     )
+
+
+# --- stoking schedule --------------------------------------------------------
+def schedule_grid(groups: list[Group], slots: list[datetime], found: dict) -> InlineKeyboardMarkup:
+    """One column per group of boilers, one row per slot."""
+    rows = [[(texts.group_label(g), "gr:title") for g in groups]]
+    for slot in slots:
+        rows.append(
+            [
+                (texts.slot_button(slot, found[(g.id, slot)]), f"gr:s:{g.id}:{slot_key(slot)}")
+                for g in groups
+            ]
+        )
+    return _inline(rows)
+
+
+def schedule_own(
+    group: Group, slot: datetime, current: Holding, others: list[Group]
+) -> InlineKeyboardMarkup:
+    """Actions with the person's own slot."""
+    at = f"{group.id}:{slot_key(slot)}"
+    rows = [[(texts.IB_SLOT_FREE, f"gr:free:{at}")]]
+    rows += [[(texts.slot_also(g), f"gr:s:{g.id}:{slot_key(slot)}")] for g in others]
+    if current.is_daily:
+        rows.append([(texts.IB_DAILY_DROP, f"gr:nod:{at}:{current.user.id}")])
+    else:
+        rows.append([(texts.IB_DAILY, f"gr:day:{at}:0")])
+    rows.append([(texts.IB_BACK, "gr:grid")])
+    return _inline(rows)
+
+
+def schedule_foreign(
+    group: Group, slot: datetime, current: Holding, is_admin: bool
+) -> InlineKeyboardMarkup:
+    """Somebody else's slot: take it over; an admin may also cancel a daily booking."""
+    at = f"{group.id}:{slot_key(slot)}:{current.user.id}"
+    rows = [[(texts.IB_SLOT_TAKE, f"gr:take:{at}"), (texts.IB_CANCEL, "gr:grid")]]
+    if is_admin and current.is_daily:
+        rows.append([(texts.IB_DAILY_DROP, f"gr:nod:{at}")])
+    return _inline(rows)
+
+
+def schedule_confirm_daily(group: Group, slot: datetime, holder: User) -> InlineKeyboardMarkup:
+    at = f"{group.id}:{slot_key(slot)}"
+    return _inline(
+        [[(texts.IB_SLOT_TAKE, f"gr:day:{at}:{holder.id}"), (texts.IB_CANCEL, f"gr:s:{at}")]]
+    )
+
+
+def schedule_free(groups: list[Group], slot: datetime) -> InlineKeyboardMarkup:
+    """Under the "nobody has taken it" warning."""
+    return _inline([[(texts.slot_claim(g), f"gr:s:{g.id}:{slot_key(slot)}")] for g in groups])
 
 
 # --- stock -------------------------------------------------------------------

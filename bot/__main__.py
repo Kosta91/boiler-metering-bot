@@ -12,7 +12,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from . import health, texts
+from . import alerts, health, texts
 from .config import Settings, load_settings
 from .db import init_db, make_engine, upgrade_data
 from .handlers import build_router
@@ -60,10 +60,12 @@ async def main() -> None:
         [BotCommand(command=name, description=text) for name, text in texts.BOT_COMMANDS.items()]
     )
     beats = asyncio.create_task(health.heartbeat(bot, sessionmaker))
+    watch = asyncio.create_task(alerts.watch_free_slots(bot, sessionmaker, settings.tz))
     try:
         await dispatcher.start_polling(bot)
     finally:
         beats.cancel()
+        watch.cancel()
         await engine.dispose()
 
 

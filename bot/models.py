@@ -44,6 +44,8 @@ class Boiler(Base):
     code: Mapped[str] = mapped_column(String(8), unique=True)
     # False = archived: removed by the administrator but kept for past reports
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Another boiler this one is tended together with: one column in the stoking schedule
+    tended_with_id: Mapped[int | None] = mapped_column(ForeignKey("boilers.id"))
 
     houses: Mapped[list[House]] = relationship(
         back_populates="boiler", lazy="selectin", order_by="House.code"
@@ -155,6 +157,37 @@ class LoadNorm(Base):
     temp_to: Mapped[Decimal | None] = mapped_column(Numeric(4, 1))
     kg_min: Mapped[Decimal] = mapped_column(Numeric(8, 1))
     kg_max: Mapped[Decimal] = mapped_column(Numeric(8, 1))
+
+
+class ShiftBooking(Base):
+    """Who tends the boilers at one particular time (see services/schedule.py).
+
+    A row without a user frees the slot on that day despite a daily booking.
+    """
+
+    __tablename__ = "shift_bookings"
+    __table_args__ = (UniqueConstraint("boiler_id", "slot_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    boiler_id: Mapped[int] = mapped_column(ForeignKey("boilers.id"))
+    slot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    user: Mapped[User | None] = relationship(lazy="joined")
+
+
+class ShiftDaily(Base):
+    """Who tends the boilers at this hour (local time) every day."""
+
+    __tablename__ = "shift_daily"
+    __table_args__ = (UniqueConstraint("boiler_id", "hour"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    boiler_id: Mapped[int] = mapped_column(ForeignKey("boilers.id"))
+    hour: Mapped[int]
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+    user: Mapped[User] = relationship(lazy="joined")
 
 
 class StockDelivery(Base):

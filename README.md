@@ -42,7 +42,7 @@ an admin and use "Management" to add boilers, houses, load norms and users.
 |------|--------|
 | admin | everything below + the "Management" menu: boilers, houses, recommended load table, users and roles |
 | accountant | monthly consumption report (fuel cost by stock prices), stock deliveries and their journal, edit journal, premises (add / list / edit), everything a user can |
-| stoker | enter loads, correct/delete own loads, everything a user can |
+| stoker | enter loads, correct/delete own loads, the stoking schedule, everything a user can |
 | user | today's load journal as a plain message; briquette stock by price and the average price; load norms with the current temperature (the upper bound of a range is the night load); statistics per boiler or total, for today / month / custom period |
 
 Reports for the accountant are Excel workbooks (`.xlsx`, also opens in Google
@@ -169,6 +169,23 @@ Text summary plus an Excel workbook with two sheets:
 - by day: one row per load with its real local time, one coloured column per
   boiler, a blank line between days and a totals row with live `SUM` formulas.
   Days without loads are left out.
+
+## Stoking schedule
+
+Stokers and admins agree on who tends the boilers at 00:00, 06:00, 12:00 and
+18:00 ("Schedule" in the main menu). The next 8 slots are shown as buttons, one
+column per boiler; boilers tended in one go share a column (Management →
+Boilers → a boiler → "Tended together with").
+
+- A tap on a free slot books it; a slot can also be booked for every day.
+- Somebody else's slot can be taken over after a confirmation; the previous
+  stoker gets a message. Taking or releasing one day of a daily booking leaves
+  the other days alone.
+- 15 minutes before a slot nobody has taken, all stokers and admins get a
+  warning with a button to take it (`bot/alerts.py`). The 06:00 slot is
+  exempt, so that nobody is woken up.
+
+The schedule is an agreement only: loads can be entered by anyone at any time.
 
 ## Fuel cost
 

@@ -19,7 +19,7 @@ from .. import texts
 from ..config import Settings
 from ..filters import PLAIN_TEXT, RoleFilter
 from ..models import Boiler, House, Role, User
-from ..services import app_settings, registry
+from ..services import app_settings, registry, schedule
 
 router = Router(name="manage")
 router.message.filter(RoleFilter())
@@ -182,6 +182,34 @@ async def boiler_toggle_house(callback: CallbackQuery, session: AsyncSession) ->
     await registry.set_house_boiler(session, house, None if linked else boiler.id)
     await session.refresh(boiler)
     await _show_boiler_houses(callback, session, boiler)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bl:w:"))
+async def boiler_tended_with(callback: CallbackQuery, session: AsyncSession) -> None:
+    """Which boiler this one shares a column of the stoking schedule with."""
+    boiler = await _boiler(callback, session)
+    if boiler is None:
+        return
+    leads = [g.boilers[0] for g in await schedule.list_groups(session) if g.id != boiler.id]
+    await callback.message.edit_text(
+        texts.choose_tended_with(boiler), reply_markup=kb.boiler_tended_with(boiler, leads)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bl:sw:"))
+async def boiler_set_tended_with(callback: CallbackQuery, session: AsyncSession) -> None:
+    boiler = await _boiler(callback, session)
+    if boiler is None:
+        return
+    lead_id = int(callback.data.split(":")[3]) or None
+    leads = {g.id for g in await schedule.list_groups(session)} - {boiler.id}
+    if lead_id is not None and lead_id not in leads:
+        await callback.answer(texts.BOILER_NOT_FOUND, show_alert=True)
+        return
+    await schedule.set_tended_with(session, boiler, lead_id)
+    await callback.message.edit_text(texts.boiler_card(boiler), reply_markup=kb.boiler_card(boiler))
     await callback.answer()
 
 

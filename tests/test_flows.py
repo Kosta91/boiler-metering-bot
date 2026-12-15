@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import re
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from openpyxl import load_workbook
 import pytest
@@ -14,11 +16,14 @@ from bot import keyboards as kb
 from bot import texts
 from bot.config import load_settings
 from bot.models import (
-    Boiler, House, Load, LoadEdit, LoadNorm, Premise, Role, StockDelivery, User,
+    Boiler, House, Load, LoadEdit, LoadNorm, Premise, Role, ShiftBooking, StockDelivery, User,
 )
+from bot.alerts import warn_free_slots
+from bot.services import schedule
 
 from .conftest import ADMIN_ID, buttons_of, menu_of, texts_of
 
+KYIV = ZoneInfo("Europe/Kyiv")
 STOKER, ACCOUNTANT, VIEWER, STRANGER = 2001, 2002, 2003, 2999
 
 
@@ -53,7 +58,7 @@ async def test_access_and_menus(client, sessionmaker):
     await _add(client, VIEWER, Role.USER, "+380503333333")
 
     assert set(menu_of(await client.text(STOKER, "/start"))) == {
-        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_ACCOUNT, texts.BTN_NORMS, texts.BTN_HELP
+        texts.BTN_LOAD, texts.BTN_FIX, texts.BTN_JOURNAL, texts.BTN_SCHEDULE, texts.BTN_ACCOUNT, texts.BTN_NORMS, texts.BTN_HELP
     }
     assert set(menu_of(await client.text(ACCOUNTANT, "/start"))) == {
         texts.BTN_JOURNAL, texts.BTN_ACCOUNT, texts.BTN_MANAGE, texts.BTN_NORMS, texts.BTN_HELP
@@ -99,6 +104,7 @@ async def test_access_and_menus(client, sessionmaker):
         (STOKER, "pr:h:1:0"), (VIEWER, "pr:add:1"), (ACCOUNTANT, "us:list"), (ACCOUNTANT, "mg:open"), (STOKER, "mg:menu"), (ACCOUNTANT, "mg:boilers"),
         (STOKER, "bl:add"), (ACCOUNTANT, "bl:dd:1"), (ACCOUNTANT, "hs:add"), (STOKER, "hs:dd:1"),
         (STOKER, "us:role:1:admin"), (ACCOUNTANT, "nm:b:1"), (STOKER, "nm:add:1"),
+        (VIEWER, "gr:grid"), (ACCOUNTANT, "gr:s:1:2030010100"), (STOKER, "bl:sw:3:2"),
     ):
         assert texts.FORBIDDEN in texts_of(await client.click(uid, data))
     assert await _all(sessionmaker, Load) == []
@@ -1148,3 +1154,158 @@ async def test_menu_refreshes_itself(client, sessionmaker):
     # Inline buttons do not trigger it; strangers get nothing
     assert notices(await client.click(STOKER, "st:s:today:all")) == []
     assert notices(await client.text(STRANGER, "hello")) == []
+
+
+# --- stoking schedule ----------------------------------------------------------
+STOKER2 = 2010
+
+
+async def _schedule_setup(client):
+    """Two stokers; boilers 4 and 4Б are tended together, as at the customer's."""
+    client.names.update({STOKER: "Юрий", STOKER2: "Пётр", ADMIN_ID: "Константин"})
+    await _add(client, STOKER, Role.STOKER, "+380501111111")
+    await _add(client, STOKER2, Role.STOKER, "+380502222222")
+    await client.text(STOKER, "/start")
+    await client.text(STOKER2, "/start")
+    assert "bl:w:3" in _data(await client.click(ADMIN_ID, "bl:c:3"))
+    assert _data(await client.click(ADMIN_ID, "bl:w:3")) == ["bl:sw:3:0", "bl:sw:3:1", "bl:sw:3:2", "bl:c:3"]
+    await client.click(ADMIN_ID, "bl:sw:3:2")
+    slots = schedule.next_slots(datetime.now(timezone.utc), KYIV)
+    return slots, [schedule.slot_key(s) for s in slots]
+
+
+def _sent_to(calls, uid):
+    return "\n".join(c.text for c in calls if type(c).__name__ == "SendMessage" and c.chat_id == uid)
+
+
+async def test_schedule_booking(client, sessionmaker):
+    slots, keys = await _schedule_setup(client)
+    calls = await client.text(STOKER, texts.BTN_SCHEDULE)
+    assert texts_of(calls) == "График топки"
+    grid = buttons_of(calls)
+    assert [label for label, _ in grid[:2]] == ["Котел 2а", "Котел 4,4б"] and len(grid) == 2 + 8 * 2
+    assert grid[2] == (f"🟢 {texts.fmt_slot(slots[0])}", f"gr:s:1:{keys[0]}")
+    assert all(label.startswith("🟢") for label, _ in grid[2:])
+    assert all(len(data.encode()) <= 64 for _, data in grid)
+
+    # One tap books a free slot
+    a, b = f"1:{keys[1]}", f"2:{keys[1]}"
+    calls = await client.click(STOKER, f"gr:s:{a}")
+    assert (f"🟡 {texts.fmt_slot(slots[1])}", f"gr:s:{a}") in buttons_of(calls)
+    assert (f"🟢 {texts.fmt_slot(slots[1])}", f"gr:s:{b}") in buttons_of(calls)
+    assert "Котел 2а:" in texts_of(calls) and "Юрий" in texts_of(calls)
+    # The own slot offers the second column too
+    stoker = next(u for u in await _all(sessionmaker, User) if u.tg_id == STOKER)
+    second = next(u for u in await _all(sessionmaker, User) if u.tg_id == STOKER2)
+    assert _data(await client.click(STOKER, f"gr:s:{a}")) == [f"gr:free:{a}", f"gr:s:{b}", f"gr:day:{a}:0", "gr:grid"]
+    await client.click(STOKER, f"gr:s:{b}")
+    assert len(await _all(sessionmaker, ShiftBooking)) == 2
+
+    # Somebody else's slot: only after a confirmation, and the person is told
+    calls = await client.click(STOKER2, f"gr:s:{a}")
+    assert "Забрать себе?" in texts_of(calls) and _data(calls) == [f"gr:take:{a}:{stoker.id}", "gr:grid"]
+    assert [b.user_id for b in await _all(sessionmaker, ShiftBooking)] == [stoker.id] * 2
+    calls = await client.click(STOKER2, f"gr:take:{a}:{stoker.id}")
+    assert "вместо вас топит" in _sent_to(calls, STOKER) and "Пётр" in _sent_to(calls, STOKER)
+    # An outdated confirmation changes nothing, nor does releasing what is not yours
+    calls = await client.click(ADMIN_ID, f"gr:take:{a}:{stoker.id}")
+    assert texts.SLOT_CHANGED in texts_of(calls) and _sent_to(calls, STOKER2) == ""
+    assert texts.SLOT_CHANGED in texts_of(await client.click(STOKER, f"gr:free:{a}"))
+    assert {b.boiler_id: b.user_id for b in await _all(sessionmaker, ShiftBooking)} == {1: second.id, 2: stoker.id}
+
+    await client.click(STOKER2, f"gr:free:{a}")
+    assert [b.boiler_id for b in await _all(sessionmaker, ShiftBooking)] == [2]
+    # Time that has passed, a boiler that has no column of its own
+    assert texts.SLOT_PAST in texts_of(await client.click(STOKER, "gr:s:1:2020010106"))
+    assert texts.SLOT_PAST in texts_of(await client.click(STOKER, f"gr:s:3:{keys[1]}"))
+
+    # A person who is no longer a stoker holds nothing; a deleted boiler takes its bookings along
+    await client.click(ADMIN_ID, f"us:role:{stoker.id}:user")
+    assert texts_of(await client.text(ADMIN_ID, texts.BTN_SCHEDULE)) == "График топки"
+    await client.click(ADMIN_ID, "bl:dd:2")
+    assert await _all(sessionmaker, ShiftBooking) == []
+    assert [label for label, _ in buttons_of(await client.text(ADMIN_ID, texts.BTN_SCHEDULE))[:2]] == ["Котел 2а", "Котел 4б"]
+
+
+async def test_schedule_every_day(client, sessionmaker):
+    slots, keys = await _schedule_setup(client)
+    first, later = f"1:{keys[0]}", f"1:{keys[4]}"  # the same hour on two days
+    users = {u.tg_id: u.id for u in await _all(sessionmaker, User)}
+    taken = lambda calls: [d for label, d in buttons_of(calls) if label.startswith("🟡")]
+
+    await client.click(STOKER, f"gr:s:{first}")
+    calls = await client.click(STOKER, f"gr:day:{first}:0")
+    assert taken(calls) == [f"gr:s:{first}", f"gr:s:{later}"] and texts_of(calls).count("🔁") == 2
+    assert await _all(sessionmaker, ShiftBooking) == []
+
+    # Giving up or losing one day leaves the other days alone
+    assert taken(await client.click(STOKER, f"gr:free:{first}")) == [f"gr:s:{later}"]
+    calls = await client.click(STOKER2, f"gr:take:{later}:{users[STOKER]}")
+    assert "дальше по графику вы" in _sent_to(calls, STOKER)
+    # Released by the substitute it is free, not silently back with the first person
+    assert taken(await client.click(STOKER2, f"gr:free:{later}")) == []
+    # The daily holder takes the day back: it is the daily booking again
+    calls = await client.click(STOKER, f"gr:s:{later}")
+    assert taken(calls) == [f"gr:s:{later}"] and "🔁" in texts_of(calls)
+
+    # The whole hour changes hands only after a separate confirmation
+    await client.click(STOKER2, f"gr:s:{first}")
+    calls = await client.click(STOKER2, f"gr:day:{first}:0")
+    assert "насовсем" in texts_of(calls) and f"gr:day:{first}:{users[STOKER]}" in _data(calls)
+    calls = await client.click(STOKER2, f"gr:day:{first}:{users[STOKER]}")
+    assert "теперь топит" in _sent_to(calls, STOKER) and taken(calls) == [f"gr:s:{first}", f"gr:s:{later}"]
+
+    # Cancelling: the holder or an admin, who is the only one offered it
+    drop = f"gr:nod:{first}:{users[STOKER2]}"
+    assert texts.FORBIDDEN in texts_of(await client.click(STOKER, drop))
+    assert drop not in _data(await client.click(STOKER, f"gr:s:{first}"))
+    assert drop in _data(await client.click(ADMIN_ID, f"gr:s:{first}"))
+    calls = await client.click(ADMIN_ID, drop)
+    assert taken(calls) == [] and "снимает" in _sent_to(calls, STOKER2)
+
+
+async def test_schedule_free_slot_warning(client, sessionmaker):
+    await _schedule_setup(client)
+    upcoming = schedule.next_slots(datetime.now(timezone.utc), KYIV)
+    slot = next(s for s in upcoming if s.hour != 6)
+    keys = [schedule.slot_key(slot)]
+
+    async def check(minutes):
+        client.transport.calls.clear()
+        await warn_free_slots(client.bot, sessionmaker, KYIV, slot - timedelta(minutes=minutes))
+        return list(client.transport.calls)
+
+    await client.click(STOKER, f"gr:s:1:{keys[0]}")
+    assert await check(16) == []
+    # Only the free column, to every stoker and admin, once
+    calls = await check(15)
+    assert {c.chat_id for c in calls} == {ADMIN_ID, STOKER, STOKER2}
+    assert calls[0].text == f"⚠️ Топка в {slot:%H:%M} (через 15 мин) никем не занята:\nКотел 4,4б"
+    assert _data(calls[:1]) == [f"gr:s:2:{keys[0]}"]
+    assert await check(14) == []
+    # Given up at the last moment: the warning comes for that column as well
+    await client.click(STOKER, f"gr:free:1:{keys[0]}")
+    calls = await check(10)
+    assert len(calls) == 3 and calls[0].text.endswith("(через 10 мин) никем не занята:\nКотел 2а")
+    assert await check(9) == []
+    # Nobody is woken up because of the 06:00 slot
+    slot = next(s for s in upcoming if s.hour == 6)
+    assert await check(15) == [] and await check(1) == []
+    # The button of the warning books the slot
+    assert "Котел 4,4б:" in texts_of(await client.click(STOKER2, f"gr:s:2:{keys[0]}"))
+
+
+async def test_schedule_simultaneous_taps(client, sessionmaker):
+    """Two people tap the same free slot at once: exactly one gets it."""
+    import asyncio
+
+    slots, _ = await _schedule_setup(client)
+    people = [u for u in await _all(sessionmaker, User) if u.tg_id in (STOKER, STOKER2)]
+
+    async def tap(user):
+        async with sessionmaker() as session:
+            return await schedule.take(session, 1, slots[2], user, None)
+
+    results = await asyncio.gather(*(tap(u) for u in people), return_exceptions=True)
+    assert sorted(type(r).__name__ for r in results) == ["NoneType", "ScheduleChanged"]
+    assert len(await _all(sessionmaker, ShiftBooking)) == 1

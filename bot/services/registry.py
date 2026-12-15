@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Boiler, House, Load, LoadNorm, Premise
 from ..parsing import normalize_code
+from . import schedule
 
 
 class RegistryError(ValueError):
@@ -86,6 +87,11 @@ async def delete_boiler(session: AsyncSession, boiler: Boiler) -> bool:
     has_loads = await boiler_loads_count(session, boiler.id) > 0
     await session.execute(delete(LoadNorm).where(LoadNorm.boiler_id == boiler.id))
     await session.execute(update(House).where(House.boiler_id == boiler.id).values(boiler_id=None))
+    await schedule.clear_bookings(session, boiler.id)
+    await session.execute(
+        update(Boiler).where(Boiler.tended_with_id == boiler.id).values(tended_with_id=None)
+    )
+    boiler.tended_with_id = None
     if has_loads:
         boiler.is_active = False
     else:
