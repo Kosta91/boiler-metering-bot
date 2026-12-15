@@ -166,11 +166,10 @@ Text summary plus an Excel workbook with two sheets:
 
 - summary: tonnes burnt at each price with the total cost, then per boiler —
   kg and its share of the cost;
-- by day: a grid in the customer's layout — one row per 6-hour slot (00:00,
-  06:00, 12:00, 18:00) of every day, one coloured column per boiler, a blank
-  row between days and a totals row with live `SUM` formulas. A load is put
-  into the slot its local time falls into (10:15 → 06:00); several loads of
-  one boiler in a slot are summed. The current month is rendered up to today.
+- by day: one row per load with its real local time, one coloured column per
+  boiler, a blank line between days and a totals row with live `SUM` formulas.
+  A day without loads is a single row with the date. The current month is
+  rendered up to today.
 
 ## Fuel cost
 

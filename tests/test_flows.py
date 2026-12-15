@@ -488,7 +488,9 @@ async def test_accounting(client, sessionmaker):
         for row in grid.iter_rows(min_row=4)
         if any(c.value is not None for c in row[1:4])
     ]
-    assert filled == [[300, 100, None]]  # all loads of this test fall into one slot
+    # One row per load: a single boiler in each, adding up to the summary
+    assert all(sum(v is not None for v in row) == 1 for row in filled)
+    assert [sum(row[i] or 0 for row in filled) for i in range(3)] == [300, 100, 0]
 
     # Correcting a load shifts the queue: the first tracked load becomes 50 kg
     first_tracked = (await _all(sessionmaker, Load))[1]

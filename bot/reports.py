@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -43,29 +43,22 @@ def _dump(book: Workbook) -> bytes:
     return buffer.getvalue()
 
 
-# The "by day" sheet is a fixed grid: every day of the period is split into
-# slots of SLOT_HOURS hours; a load goes to the slot its local time falls into.
-SLOT_HOURS = 6
 _BOILER_FILLS = ("D9D2E9", "CFE2F3", "F4CCCC")
-_DATETIME_FORMAT = r"d\.m\.yyyy\ hh:mm:ss"
+_DATETIME_FORMAT = r"dd\.mm\.yyyy\ hh:mm"
+_DATE_FORMAT = r"dd\.mm\.yyyy"
 _GRID_FIRST_ROW = 4
 
 
-def slot_start(moment: datetime) -> datetime:
-    """Start of the grid slot a naive local datetime belongs to."""
-    return moment.replace(
-        hour=moment.hour - moment.hour % SLOT_HOURS, minute=0, second=0, microsecond=0
-    )
-
-
 def _fill_grid(sheet, boilers: list[Boiler], loads: list[Load], days: list[date], tz: ZoneInfo) -> None:
+    """One row per load with its real local time; a day without loads is one dated row."""
     columns = {boiler.id: index for index, boiler in enumerate(boilers, start=2)}
     total_column = len(boilers) + 2
 
-    cells: dict[tuple[datetime, int], Decimal] = {}
-    for load in loads:
-        key = (slot_start(load.loaded_at.astimezone(tz).replace(tzinfo=None)), load.boiler_id)
-        cells[key] = cells.get(key, Decimal(0)) + load.kg
+    by_day: dict[date, list[tuple[datetime, Load]]] = {}
+    for load in sorted(loads, key=lambda item: item.loaded_at):
+        # Excel has no time zones: local wall-clock time, to the minute as displayed
+        moment = load.loaded_at.astimezone(tz).replace(tzinfo=None, second=0, microsecond=0)
+        by_day.setdefault(moment.date(), []).append((moment, load))
 
     # Header: one coloured column per boiler, then the grand total
     for boiler in boilers:
@@ -77,14 +70,13 @@ def _fill_grid(sheet, boilers: list[Boiler], loads: list[Load], days: list[date]
 
     row = _GRID_FIRST_ROW
     for day in days:
-        for hour in range(0, 24, SLOT_HOURS):
-            slot = datetime.combine(day, time(hour))
-            stamp = sheet.cell(row=row, column=1, value=slot)
-            stamp.number_format = _DATETIME_FORMAT
-            for boiler in boilers:
-                kg = cells.get((slot, boiler.id))
-                if kg is not None:
-                    sheet.cell(row=row, column=columns[boiler.id], value=float(kg))
+        day_loads = by_day.get(day, [])
+        for moment, load in day_loads:
+            sheet.cell(row=row, column=1, value=moment).number_format = _DATETIME_FORMAT
+            sheet.cell(row=row, column=columns[load.boiler_id], value=float(load.kg))
+            row += 1
+        if not day_loads:
+            sheet.cell(row=row, column=1, value=day).number_format = _DATE_FORMAT
             row += 1
         row += 1  # blank line between days
     last_row = max(row - 2, _GRID_FIRST_ROW)
@@ -112,7 +104,7 @@ def month_workbook(
     tz: ZoneInfo,
     last_day: date,
 ) -> bytes:
-    """Summary sheet plus the slot grid for every day up to last_day."""
+    """Summary sheet plus the list of loads for every day up to last_day."""
     book = Workbook()
     summary = book.active
     summary.title = texts.XLSX_SUMMARY_SHEET
