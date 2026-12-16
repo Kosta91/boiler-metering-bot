@@ -16,7 +16,7 @@ from aiogram.types import (
 
 from . import texts
 from .models import Boiler, House, Load, LoadNorm, Premise, Role, StockDelivery, User
-from .services.schedule import Group, Holding, slot_key
+from .services.schedule import SLOT_HOURS, Group, Holding, slot_key
 
 ASSIGNABLE_ROLES = (Role.STOKER, Role.ACCOUNTANT, Role.USER, Role.ADMIN)
 
@@ -264,9 +264,25 @@ def manage_menu(open_access: bool, role: str = Role.ADMIN.value) -> InlineKeyboa
             premises,
             [(texts.IB_M_NORMS, "nm:list")],
             [(texts.IB_M_USERS, "us:list")],
+            [(texts.IB_M_ALERTS, "mg:alerts")],
             [(texts.IB_OPEN_ON if open_access else texts.IB_OPEN_OFF, "mg:open")],
         ]
     )
+
+
+def alerts_menu(
+    groups: list[Group], switches: dict[tuple[int, int], bool]
+) -> InlineKeyboardMarkup:
+    """Free slot warnings: a column per group of boilers, a switch per hour."""
+    rows = []
+    if groups:
+        rows.append([(texts.group_label(g), "gr:title") for g in groups])
+        rows += [
+            [(texts.alert_button(hour, switches[(g.id, hour)]), f"mg:al:{g.id}:{hour}") for g in groups]
+            for hour in SLOT_HOURS
+        ]
+    rows.append([(texts.IB_MANAGE, "mg:menu")])
+    return _inline(rows)
 
 
 def boilers_registry(boilers: list[Boiler]) -> InlineKeyboardMarkup:

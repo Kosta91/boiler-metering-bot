@@ -82,6 +82,7 @@ All admin-only functions live under one main-menu button:
 - **Houses** — add, rename, delete (together with its premises), choose the
   boiler, open its premises.
 - **Load norms** and **Users** — see below.
+- **Alerts** — switches of the free slot warnings, see "Stoking schedule".
 
 Names of boilers and houses are up to 8 letters/digits without spaces and are
 compared case-insensitively, Latin and Cyrillic letters alike (`2a` = `2А`).
@@ -182,8 +183,9 @@ Boilers → a boiler → "Tended together with").
   stoker gets a message. Taking or releasing one day of a daily booking leaves
   the other days alone.
 - 15 minutes before a slot nobody has taken, all stokers and admins get a
-  warning with a button to take it (`bot/alerts.py`). The 06:00 slot is
-  exempt, so that nobody is woken up.
+  warning with a button to take it (`bot/alerts.py`). An admin switches the
+  warnings on and off per column and hour in "Management" → "Alerts"; 06:00 is
+  off by default, so that nobody is woken up.
 
 The schedule is an agreement only: loads can be entered by anyone at any time.
 

@@ -18,10 +18,14 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Boiler, Role, ShiftBooking, ShiftDaily, User
+from ..models import AppSetting, Boiler, Role, ShiftBooking, ShiftDaily, User
+from . import app_settings
 
 SLOT_HOURS = (0, 6, 12, 18)
 SLOTS_SHOWN = 8
+# Hours without a "nobody has taken it" warning until the admin switches it on:
+# 05:45 is no time to wake everybody
+QUIET_HOURS = frozenset({6})
 STOKER_ROLES = (Role.STOKER.value, Role.ADMIN.value)
 
 
@@ -153,6 +157,31 @@ async def stokers(session: AsyncSession) -> list[User]:
         User.is_active.is_(True), User.role.in_(STOKER_ROLES), User.tg_id.is_not(None)
     )
     return list((await session.scalars(stmt.order_by(User.id))).all())
+
+
+# --- switches of the free slot warnings --------------------------------------
+def _alert_key(group_id: int, hour: int) -> str:
+    return f"slot_alert:{group_id}:{hour}"
+
+
+async def alert_switches(
+    session: AsyncSession, group_ids: list[int]
+) -> dict[tuple[int, int], bool]:
+    """Whether a free slot is warned about, per group and hour."""
+    keys = {_alert_key(g, hour): (g, hour) for g in group_ids for hour in SLOT_HOURS}
+    rows = await session.scalars(
+        select(AppSetting).where(AppSetting.key.in_(keys)),
+        execution_options={"populate_existing": True},
+    )
+    stored = {keys[row.key]: row.value == "1" for row in rows}
+    return {at: stored.get(at, at[1] not in QUIET_HOURS) for at in keys.values()}
+
+
+async def toggle_alert(session: AsyncSession, group_id: int, hour: int) -> None:
+    switches = await alert_switches(session, [group_id])
+    await app_settings.set_bool(
+        session, _alert_key(group_id, hour), not switches[(group_id, hour)]
+    )
 
 
 # --- changing ----------------------------------------------------------------

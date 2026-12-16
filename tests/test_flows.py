@@ -592,7 +592,7 @@ async def test_fresh_deployment_is_set_up_from_the_ui(client, sessionmaker):
     # The single admin entry point
     assert texts.BTN_MANAGE in menu_of(await client.text(ADMIN_ID, "/start"))
     assert _data(await client.text(ADMIN_ID, texts.BTN_MANAGE)) == [
-        "mg:boilers", "mg:houses", "pr:houses", "nm:list", "us:list", "mg:open"
+        "mg:boilers", "mg:houses", "pr:houses", "nm:list", "us:list", "mg:alerts", "mg:open"
     ]
 
     # Boilers
@@ -1289,11 +1289,50 @@ async def test_schedule_free_slot_warning(client, sessionmaker):
     calls = await check(10)
     assert len(calls) == 3 and calls[0].text.endswith("(через 10 мин) никем не занята:\nКотел 2а")
     assert await check(9) == []
-    # Nobody is woken up because of the 06:00 slot
+    # Nobody is woken up because of the 06:00 slot unless the admin asks for it
     slot = next(s for s in upcoming if s.hour == 6)
     assert await check(15) == [] and await check(1) == []
     # The button of the warning books the slot
     assert "Записано: Котел 4,4б" in texts_of(await client.click(STOKER2, f"gr:s:2:{keys[0]}"))
+
+
+async def test_schedule_alert_switches(client, sessionmaker):
+    await _schedule_setup(client)
+    calls = await client.click(ADMIN_ID, "mg:alerts")
+    assert buttons_of(calls) == [
+        ("Котел 2а", "gr:title"), ("Котел 4,4б", "gr:title"),
+        ("🔔 00:00", "mg:al:1:0"), ("🔔 00:00", "mg:al:2:0"),
+        ("🔕 06:00", "mg:al:1:6"), ("🔕 06:00", "mg:al:2:6"),
+        ("🔔 12:00", "mg:al:1:12"), ("🔔 12:00", "mg:al:2:12"),
+        ("🔔 18:00", "mg:al:1:18"), ("🔔 18:00", "mg:al:2:18"),
+        (texts.IB_MANAGE, "mg:menu"),
+    ]
+    assert texts.FORBIDDEN in texts_of(await client.click(STOKER, "mg:alerts"))
+    assert texts.FORBIDDEN in texts_of(await client.click(STOKER, "mg:al:1:12"))
+
+    upcoming = schedule.next_slots(datetime.now(timezone.utc), KYIV)
+
+    async def warned(hour):
+        slot = next(s for s in upcoming if s.hour == hour)
+        client.transport.calls.clear()
+        await warn_free_slots(client.bot, sessionmaker, KYIV, slot - timedelta(minutes=10))
+        return _sent_to(client.transport.calls, STOKER)
+
+    # One column off, the other still warns; back on, the skipped one is warned about
+    assert ("🔕 12:00", "mg:al:1:12") in buttons_of(await client.click(ADMIN_ID, "mg:al:1:12"))
+    text = await warned(12)
+    assert "Котел 4,4б" in text and "Котел 2а" not in text
+    assert ("🔔 12:00", "mg:al:1:12") in buttons_of(await client.click(ADMIN_ID, "mg:al:1:12"))
+    text = await warned(12)
+    assert "Котел 2а" in text and "Котел 4,4б" not in text
+
+    # Both off: silence; the quiet hour can be switched on
+    await client.click(ADMIN_ID, "mg:al:1:18")
+    await client.click(ADMIN_ID, "mg:al:2:18")
+    assert await warned(18) == ""
+    await client.click(ADMIN_ID, "mg:al:1:6")
+    text = await warned(6)
+    assert "Котел 2а" in text and "Котел 4,4б" not in text
 
 
 async def test_schedule_simultaneous_taps(client, sessionmaker):

@@ -20,8 +20,6 @@ from .services import app_settings, schedule
 log = logging.getLogger(__name__)
 
 WARN_BEFORE = timedelta(minutes=15)
-# Slots (local hour) nobody is warned about: 05:45 is no time to wake everybody
-SILENT_SLOTS = frozenset({6})
 CHECK_INTERVAL = 20  # seconds
 KEEP_PAST = timedelta(days=7)
 
@@ -44,13 +42,16 @@ async def warn_free_slots(
     """Warn all stokers once about each group whose next slot is free.
 
     What has been warned about is stored, so a restart does not repeat it. A
-    slot given up within the last minutes is noticed on the next check.
+    slot given up within the last minutes is noticed on the next check. Groups
+    and hours the administrator has switched off are skipped.
     """
     slot = schedule.next_slots(now, tz, 1)[0]
-    if slot.hour in SILENT_SLOTS or slot - now > WARN_BEFORE:
+    if slot - now > WARN_BEFORE:
         return
     async with sessionmaker() as session:
         groups = await schedule.list_groups(session)
+        switches = await schedule.alert_switches(session, [g.id for g in groups])
+        groups = [g for g in groups if switches[(g.id, slot.hour)]]
         found = await schedule.holdings(session, [g.id for g in groups], [slot])
         key = schedule.slot_key(slot)
         stored_key, _, stored_ids = (

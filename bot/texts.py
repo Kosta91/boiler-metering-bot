@@ -83,6 +83,7 @@ IB_M_HOUSES = "🏠 Дома"
 IB_M_PREMISES = "🚪 Помещения"
 IB_M_NORMS = "🌡 Нормы загрузки"
 IB_M_USERS = "👥 Пользователи"
+IB_M_ALERTS = "🔔 Оповещения"
 IB_ADD_BOILER = "➕ Добавить котёл"
 IB_ADD_HOUSE = "➕ Добавить дом"
 IB_BOILER_HOUSES = "Дома котла"
@@ -310,6 +311,7 @@ def help_text(role: str, boilers: list[str]) -> str:
             "<b>Управление</b>",
             "«" + BTN_MANAGE + "» — котлы и дома (добавление, переименование, удаление, "
             "привязка домов к котлам), нормы загрузки по температуре, пользователи и роли.",
+            "«" + IB_M_ALERTS + "» — напоминания о незанятой топке: 🔔 включено, 🔕 выключено.",
             "Чтобы добавить пользователя, перешлите боту его контакт "
             "(скрепка → Контакт) и выберите роль.",
             "Переключатель «Открытый доступ»: когда включён, любой, кто откроет бота, "
@@ -639,6 +641,10 @@ def not_notified(user: User) -> str:
     return f"График изменён, но уведомление не дошло: {display_name(user)}. Предупредите лично."
 
 
+def alert_button(hour: int, is_on: bool) -> str:
+    return f"{'🔔' if is_on else '🔕'} {hour:02d}:00"
+
+
 def slot_free_warning(slot: datetime, groups: list[Group], minutes: int) -> str:
     names = "\n".join(group_label(g) for g in groups)
     return f"⚠️ Топка в {slot:%H:%M} (через {minutes} мин) никем не занята:\n{names}"
@@ -787,6 +793,7 @@ MONTH_FILE = "rashod_{first}_{last}.xlsx"
 
 # --- administration ----------------------------------------------------------
 MANAGE_MENU = "Управление:"
+ALERTS_MENU = "Оповещения о незанятой топке:"
 OPEN_ACCESS_ON = (
     "Открытый доступ включён: любой, кто откроет бота, получает роль «пользователь» "
     "(журнал, статистика, температура, нормы)."

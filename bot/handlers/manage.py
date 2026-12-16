@@ -87,6 +87,32 @@ async def toggle_open_access(
     )
 
 
+# --- warnings about free slots -----------------------------------------------
+async def _show_alerts(callback: CallbackQuery, session: AsyncSession) -> None:
+    groups = await schedule.list_groups(session)
+    switches = await schedule.alert_switches(session, [g.id for g in groups])
+    await callback.message.edit_text(
+        texts.ALERTS_MENU if groups else texts.NO_BOILERS,
+        reply_markup=kb.alerts_menu(groups, switches),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "mg:alerts")
+async def alerts_menu(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    await state.clear()
+    await _show_alerts(callback, session)
+
+
+@router.callback_query(F.data.startswith("mg:al:"))
+async def alert_toggle(callback: CallbackQuery, session: AsyncSession) -> None:
+    """Flip the warning of one column and hour; an outdated button only redraws."""
+    group_id, hour = map(int, callback.data.split(":")[2:])
+    if group_id in {g.id for g in await schedule.list_groups(session)}:
+        await schedule.toggle_alert(session, group_id, hour)
+    await _show_alerts(callback, session)
+
+
 # --- boilers -----------------------------------------------------------------
 async def _boiler(callback: CallbackQuery, session: AsyncSession) -> Boiler | None:
     boiler = await registry.get_boiler(session, int(callback.data.split(":")[2]))
